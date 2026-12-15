@@ -1,4 +1,4 @@
-export type PlateResultStatus = "AVAILABLE" | "UNAVAILABLE" | "INVALID" | "ERROR" | "CHECKING";
+export type PlateResultStatus = "AVAILABLE" | "UNAVAILABLE" | "INVALID" | "ERROR" | "CHECKING" | "UNCHECKED";
 export type PlateResultSortField = "plate" | "status" | "timestamp";
 export type PlateResultSortDirection = "asc" | "desc";
 
@@ -11,9 +11,10 @@ export interface SortablePlateResult {
 const STATUS_SORT_ORDER: Record<PlateResultStatus, number> = {
   AVAILABLE: 0,
   CHECKING: 1,
-  INVALID: 2,
-  ERROR: 3,
-  UNAVAILABLE: 4,
+  UNCHECKED: 2,
+  INVALID: 3,
+  ERROR: 4,
+  UNAVAILABLE: 5,
 };
 
 function comparePlateResults(a: SortablePlateResult, b: SortablePlateResult, sortField: PlateResultSortField): number {

@@ -1,6 +1,7 @@
 export const MIN_PERSONALIZED_PLATE_LENGTH = 2;
 export const MAX_PERSONALIZED_PLATE_LENGTH = 7;
 export const MAX_PLATES_PER_CHECK = 1000;
+export const QUICK_IDEA_COUNT = 24;
 
 const VALID_PLATE_CHARACTERS = /^[A-Z1-9*/]+$/;
 const PLATE_TOKEN_SEPARATOR = /[,;\r\n]+/;
@@ -74,8 +75,17 @@ export function uniquePlateCandidates(candidates: Iterable<string>): string[] {
   return plates;
 }
 
-export function splitPlateCandidateBatch(plates: string[]): [active: string[], queued: string[]] {
-  return [plates.slice(0, MAX_PLATES_PER_CHECK), plates.slice(MAX_PLATES_PER_CHECK)];
+export function splitPlateCandidateBatch(plates: string[], maxEncodedLength = Infinity): [active: string[], queued: string[]] {
+  // EventSource sends JSON in the query string, including encoded quotes and commas.
+  let length = 0;
+  let count = 0;
+  for (const plate of plates) {
+    if (count === MAX_PLATES_PER_CHECK) break;
+    length += encodeURIComponent(JSON.stringify(plate)).length + (count ? 3 : 0);
+    if (count && length > maxEncodedLength) break;
+    count++;
+  }
+  return [plates.slice(0, count), plates.slice(count)];
 }
 
 export function parsePlateCandidates(text: string): string[] {

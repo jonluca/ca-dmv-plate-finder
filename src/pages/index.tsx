@@ -1,14 +1,15 @@
 import { skipToken } from "@tanstack/react-query";
 import Head from "next/head";
-import { type ChangeEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ChangeEvent, memo, type ReactNode, useMemo, useRef, useState } from "react";
+import { plateResultsToCsv } from "~/plateResultCsv";
 import {
   sortPlateResults,
   type PlateResultSortDirection as SortDirection,
   type PlateResultSortField as SortField,
   type PlateResultStatus,
 } from "~/plateResultSorting";
-import { formatPlateForDisplay, parsePlateCandidates, splitPlateCandidateBatch, uniquePlateCandidates } from "~/plateRules";
-import { api } from "~/utils/api";
+import { formatPlateForDisplay, parsePlateCandidates, QUICK_IDEA_COUNT, splitPlateCandidateBatch } from "~/plateRules";
+import { api, type RouterInputs } from "~/utils/api";
 
 interface PlateResult {
   plate: string;
@@ -18,7 +19,17 @@ interface PlateResult {
   totalChecked?: number;
 }
 
-type FilterType = "all" | "available" | "unavailable" | "checking" | "invalid" | "error";
+type FilterType = "all" | Lowercase<PlateResultStatus>;
+
+interface ActiveRun {
+  requestId: number;
+  input: Set<string>;
+  resultIndex: Map<string, number>;
+  checksUnavailable: boolean;
+  generationFailed: boolean;
+  queued: string[];
+  batchComplete: boolean;
+}
 
 interface FilterOption {
   id: FilterType;
@@ -36,7 +47,6 @@ interface StatItem {
 interface GenerationProgressState {
   message: string;
   generatedCount: number;
-  updatedAt: Date;
   targetCount?: number;
 }
 
@@ -87,6 +97,11 @@ const statusStyles: Record<
     badgeClassName: "border-[#8abde8] bg-[#e8f3ff] text-[#0a56a3]",
     dotClassName: "bg-[#0a6fbf]",
     rowClassName: "border-l-[#0a6fbf]",
+  },
+  UNCHECKED: {
+    badgeClassName: "border-[#c8d2df] bg-[#f7f9fc] text-[#526172]",
+    dotClassName: "bg-[#7a8796]",
+    rowClassName: "border-l-[#7a8796]",
   },
 };
 
@@ -198,6 +213,36 @@ function EmptyResults({ hasResults, hasActiveFilter }: { hasResults: boolean; ha
   );
 }
 
+const ResultRow = memo(function ResultRow({ item }: { item: PlateResult }) {
+  return (
+    <tr className={`border-l-4 ${statusStyles[item.status].rowClassName} transition hover:bg-[#f8fbff]`}>
+      <td className="px-5 py-4 whitespace-nowrap">
+        <MiniPlate plate={item.plate} />
+      </td>
+      <td className="px-5 py-4 whitespace-nowrap">
+        <StatusBadge status={item.status} />
+      </td>
+      <td className="px-5 py-4 text-sm font-semibold whitespace-nowrap text-[#526172]">{item.timestamp.toLocaleTimeString()}</td>
+      <td className="px-5 py-4 text-sm text-[#667587]">{item.error || (item.status === "CHECKING" ? "Queued" : "Ready")}</td>
+    </tr>
+  );
+});
+
+const ResultCard = memo(function ResultCard({ item }: { item: PlateResult }) {
+  return (
+    <article className={`rounded-lg border border-l-4 border-[#d8e0ea] bg-white p-4 ${statusStyles[item.status].rowClassName}`}>
+      <div className="flex items-start justify-between gap-3">
+        <MiniPlate plate={item.plate} />
+        <StatusBadge status={item.status} />
+      </div>
+      <div className="mt-3 flex items-center justify-between gap-4 text-sm text-[#526172]">
+        <span className="font-semibold">Updated {item.timestamp.toLocaleTimeString()}</span>
+        <span className="text-right">{item.error || (item.status === "CHECKING" ? "Queued" : "Ready")}</span>
+      </div>
+    </article>
+  );
+});
+
 function ResultsTable({
   results,
   sortField,
@@ -215,22 +260,13 @@ function ResultsTable({
         <tr>
           <SortableHeader field="plate" label="Plate" sortField={sortField} sortDirection={sortDirection} onSort={onSort} />
           <SortableHeader field="status" label="Status" sortField={sortField} sortDirection={sortDirection} onSort={onSort} />
-          <SortableHeader field="timestamp" label="Time checked" sortField={sortField} sortDirection={sortDirection} onSort={onSort} />
+          <SortableHeader field="timestamp" label="Updated" sortField={sortField} sortDirection={sortDirection} onSort={onSort} />
           <th className="px-5 py-3 text-left text-xs font-black tracking-[0.12em] text-[#526172] uppercase">Run note</th>
         </tr>
       </thead>
       <tbody className="divide-y divide-[#edf1f5]">
         {results.map((item) => (
-          <tr key={item.plate} className={`border-l-4 ${statusStyles[item.status].rowClassName} transition hover:bg-[#f8fbff]`}>
-            <td className="px-5 py-4 whitespace-nowrap">
-              <MiniPlate plate={item.plate} />
-            </td>
-            <td className="px-5 py-4 whitespace-nowrap">
-              <StatusBadge status={item.status} />
-            </td>
-            <td className="px-5 py-4 text-sm font-semibold whitespace-nowrap text-[#526172]">{item.timestamp.toLocaleTimeString()}</td>
-            <td className="px-5 py-4 text-sm text-[#667587]">{item.error || "Ready"}</td>
-          </tr>
+          <ResultRow key={item.plate} item={item} />
         ))}
       </tbody>
     </table>
@@ -241,312 +277,246 @@ function ResultsCards({ results }: { results: PlateResult[] }) {
   return (
     <div className="space-y-3 p-4 md:hidden">
       {results.map((item) => (
-        <article
-          key={item.plate}
-          className={`rounded-lg border border-l-4 border-[#d8e0ea] bg-white p-4 ${statusStyles[item.status].rowClassName}`}
-        >
-          <div className="flex items-start justify-between gap-3">
-            <MiniPlate plate={item.plate} />
-            <StatusBadge status={item.status} />
-          </div>
-          <div className="mt-3 flex items-center justify-between gap-4 text-sm text-[#526172]">
-            <span className="font-semibold">Checked {item.timestamp.toLocaleTimeString()}</span>
-            <span className="text-right">{item.error || "Ready"}</span>
-          </div>
-        </article>
+        <ResultCard key={item.plate} item={item} />
       ))}
     </div>
   );
 }
 
 export default function Home() {
-  const [inputText, setInputText] = useState("");
+  const [{ text: inputText, plates: parsedPlates }, setInput] = useState({ text: "", plates: [] as string[] });
+  const [quick, setQuick] = useState(true);
+  const [checksUnavailable, setChecksUnavailable] = useState(false);
   const [generationPrompt, setGenerationPrompt] = useState("");
-  const [generationRequest, setGenerationRequest] = useState<{ prompt: string; requestId: number } | null>(null);
+  const [searchRequest, setSearchRequest] = useState<RouterInputs["plateChecker"]["search"] | null>(null);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const activeRequestRef = useRef<ActiveRun | null>(null);
   const [generationProgress, setGenerationProgress] = useState<GenerationProgressState | null>(null);
   const [generationError, setGenerationError] = useState("");
-  const [plates, setPlates] = useState<string[]>([]);
-  const [results, setResults] = useState<PlateResult[]>([]);
+  const [plateResults, setResults] = useState<PlateResult[]>([]);
   const [filter, setFilter] = useState<FilterType>("all");
   const [sortField, setSortField] = useState<SortField>("status");
   const [sortDirection, setSortDirection] = useState<SortDirection>("asc");
   const [resultQuery, setResultQuery] = useState("");
-  const activePlatesRef = useRef<string[]>([]);
-  const activeGenerationRequestRef = useRef<number | null>(null);
-  const queuedPlatesRef = useRef<string[]>([]);
-  const knownPlateSetRef = useRef<Set<string>>(new Set());
+  const isChecking = searchRequest !== null;
 
-  const parsedPlates = useMemo(() => parsePlateCandidates(inputText), [inputText]);
-
-  const result = api.plateChecker.checkPlates.useSubscription(plates.length ? { plates } : skipToken, {
-    onData: (trackedData) => {
-      const data = trackedData.data;
-      setResults((prev) => {
-        const existingIndex = prev.findIndex((r) => r.plate === data.plate && data.plate !== "SYSTEM");
-        if (existingIndex >= 0) {
-          const updated = [...prev];
-          updated[existingIndex] = data;
-          return updated;
-        }
-        return [...prev, data];
-      });
-    },
-    onError: (err) => {
-      console.error("Subscription error:", err);
-    },
-  });
-
-  api.plateGenerator.generateStream.useSubscription(generationRequest ?? skipToken, {
-    onData: (trackedData) => {
-      if (activeGenerationRequestRef.current !== generationRequest?.requestId) {
-        return;
+  // A final generation event may repeat earlier deltas or include extra ideas.
+  // Never replace a completed result with a pending row from that final list.
+  function addIdeas(run: ActiveRun, plates: string[]) {
+    const additions: string[] = [];
+    const rows: PlateResult[] = [];
+    for (const plate of plates) {
+      if (!run.input.has(plate)) {
+        run.input.add(plate);
+        additions.push(plate);
       }
+      if (!run.resultIndex.has(plate)) {
+        run.resultIndex.set(plate, run.resultIndex.size);
+        rows.push({
+          plate,
+          timestamp: new Date(),
+          status: run.checksUnavailable ? "UNCHECKED" : "CHECKING",
+          error: run.checksUnavailable ? "DMV checks unavailable." : undefined,
+        });
+      }
+    }
+    if (additions.length) {
+      const text = formatPlateListForInput(additions);
+      setInput((current) => ({
+        text: current.text ? current.text + "\n" + text : text,
+        plates: [...current.plates, ...additions],
+      }));
+    }
+    if (rows.length) setResults((current) => [...current, ...rows]);
+  }
 
+  function startManualBatch(run: ActiveRun, remaining: string[]) {
+    // Leave space for the rest of the subscription URL and request headers.
+    const [plates, queued] = splitPlateCandidateBatch(remaining, 6000);
+    run.queued = queued;
+    run.batchComplete = false;
+    setSearchRequest({ mode: "manual", plates, requestId: run.requestId });
+  }
+
+  function startRun(request: RouterInputs["plateChecker"]["search"]) {
+    const run: ActiveRun = {
+      requestId: request.requestId,
+      input: new Set(parsedPlates),
+      resultIndex: new Map(plateResults.map((row, index) => [row.plate, index])),
+      checksUnavailable: false,
+      generationFailed: false,
+      queued: [],
+      batchComplete: false,
+    };
+    activeRequestRef.current = run;
+    setGenerationError("");
+    setChecksUnavailable(false);
+    if (request.mode === "manual") {
+      addIdeas(run, request.plates);
+      startManualBatch(run, request.plates);
+    } else {
+      setSearchRequest(request);
+    }
+  }
+
+  function markUnchecked(message: string) {
+    setResults((current) =>
+      current.map((item) => (item.status === "CHECKING" ? { ...item, status: "UNCHECKED", error: message, timestamp: new Date() } : item)),
+    );
+  }
+
+  function finishRun(message: string, note = "The run ended before this plate could be checked.") {
+    activeRequestRef.current = null;
+    setSearchRequest(null);
+    setIsGenerating(false);
+    setGenerationProgress((current) => (current ? { ...current, message } : null));
+    markUnchecked(note);
+  }
+
+  api.plateChecker.search.useSubscription(searchRequest ?? skipToken, {
+    onData: (trackedData) => {
+      const run = activeRequestRef.current;
+      if (!run || run.requestId !== searchRequest?.requestId) return;
       const event = trackedData.data;
-
-      if (event.type === "progress") {
-        setGenerationProgress({
-          message: event.message,
-          generatedCount: event.generatedCount,
-          targetCount: event.targetCount,
-          updatedAt: new Date(),
+      if (event.type === "result") {
+        const data = event.result;
+        const index = run.resultIndex.get(data.plate) ?? run.resultIndex.size;
+        run.resultIndex.set(data.plate, index);
+        setResults((current) => {
+          if (data.status === "CHECKING" && current[index]?.status === "CHECKING") return current;
+          const updated = [...current];
+          updated[index] = data;
+          return updated;
         });
         return;
       }
-
-      if (event.type === "plate") {
-        setGenerationProgress({
-          message: "Plate ideas are coming in.",
-          generatedCount: event.generatedCount,
-          targetCount: event.targetCount,
-          updatedAt: new Date(),
-        });
-        queuePlateCandidates([event.plate]);
+      if (event.type === "checks_unavailable") {
+        run.checksUnavailable = true;
+        setChecksUnavailable(true);
+        markUnchecked("DMV checks unavailable.");
+        return;
+      }
+      if (event.type === "check_error") {
+        setGenerationError(event.message);
+        finishRun("Availability checks stopped.", event.message);
+        return;
+      }
+      if (event.type === "generation_error") {
+        run.generationFailed = true;
+        setGenerationError(event.message);
+        setIsGenerating(false);
+        setGenerationProgress((current) => (current ? { ...current, message: "Idea generation stopped." } : null));
+        return;
+      }
+      if (event.type === "complete") {
+        if (run.queued.length) {
+          run.batchComplete = true;
+          return;
+        }
+        finishRun(run.generationFailed ? "Idea generation stopped." : run.checksUnavailable ? "Ideas are ready." : "Run finished.");
         return;
       }
 
+      const progress = event.event;
+      if (progress.type === "plate") addIdeas(run, [progress.plate]);
+      if (progress.type === "complete") {
+        addIdeas(run, progress.plates);
+        setIsGenerating(false);
+      }
       setGenerationProgress({
-        message: "Ideas are ready. Checking availability.",
-        generatedCount: event.plates.length,
-        targetCount: event.targetCount,
-        updatedAt: new Date(),
+        message: progress.type === "progress" ? progress.message : progress.type === "plate" ? "Finding ideas." : "Ideas are ready.",
+        generatedCount: progress.type === "complete" ? progress.plates.length : progress.generatedCount,
+        targetCount: progress.targetCount,
       });
-      queuePlateCandidates(event.plates);
-      activeGenerationRequestRef.current = null;
-      setGenerationRequest(null);
     },
-    onError: (err) => {
-      if (activeGenerationRequestRef.current !== generationRequest?.requestId) {
+    onError: (error) => {
+      if (!activeRequestRef.current || activeRequestRef.current.requestId !== searchRequest?.requestId) return;
+      setGenerationError(error.message);
+      finishRun("Run interrupted.", "Connection interrupted.");
+    },
+    onComplete: () => {
+      const run = activeRequestRef.current;
+      if (!run || run.requestId !== searchRequest?.requestId) return;
+      if (run.batchComplete) {
+        // Wait for the prior subscription to close before starting the next one.
+        run.requestId++;
+        startManualBatch(run, run.queued);
         return;
       }
-
-      console.error("Generation error:", err);
-      setGenerationError("We couldn't generate ideas right now. Please try again in a moment.");
-      setGenerationProgress((currentProgress) =>
-        currentProgress
-          ? {
-              ...currentProgress,
-              message: "Idea generation stopped before finishing.",
-              updatedAt: new Date(),
-            }
-          : null,
-      );
-      activeGenerationRequestRef.current = null;
-      setGenerationRequest(null);
+      setGenerationError("The connection closed early. Check the remaining ideas using the manual list.");
+      finishRun("Run interrupted.", "Connection interrupted.");
     },
   });
-
-  const { plateResults, systemMessages } = useMemo(
-    () => ({
-      plateResults: results.filter((r) => r.plate !== "SYSTEM"),
-      systemMessages: results.filter((r) => r.plate === "SYSTEM"),
-    }),
-    [results],
-  );
-
-  useEffect(() => {
-    knownPlateSetRef.current = new Set(plateResults.map((plateResult) => plateResult.plate));
-  }, [plateResults]);
-
-  const activeBatchComplete = useMemo(() => {
-    if (plates.length === 0) {
-      return false;
-    }
-
-    return plates.every((plate) => {
-      const plateResult = plateResults.find((resultItem) => resultItem.plate === plate);
-      return plateResult && plateResult.status !== "CHECKING";
-    });
-  }, [plateResults, plates]);
-
-  useEffect(() => {
-    if (!activeBatchComplete) {
-      return;
-    }
-
-    const [nextBatch, remainingQueuedPlates] = splitPlateCandidateBatch(queuedPlatesRef.current);
-    if (nextBatch.length > 0) {
-      queuedPlatesRef.current = remainingQueuedPlates;
-      activePlatesRef.current = nextBatch;
-      setPlates(nextBatch);
-      return;
-    }
-
-    activePlatesRef.current = [];
-    setPlates([]);
-  }, [activeBatchComplete]);
-
-  const isChecking = result.status === "pending" || result.status === "connecting";
-  const isGenerating = generationRequest !== null;
 
   const handleInputChange = (e: ChangeEvent<HTMLTextAreaElement>) => {
-    setInputText(formatPlateForDisplay(e.target.value));
+    const text = formatPlateForDisplay(e.target.value);
+    setInput({ text, plates: parsePlateCandidates(text) });
   };
 
   const normalizeInputList = () => {
-    setInputText(formatPlateListForInput(parsedPlates));
+    setInput({ text: formatPlateListForInput(parsedPlates), plates: parsedPlates });
   };
 
-  function queuePlateCandidates(candidates: Iterable<string>) {
-    const normalizedCandidates = uniquePlateCandidates(candidates);
-    if (normalizedCandidates.length === 0) {
-      return;
-    }
-
-    setInputText((currentInput) =>
-      formatPlateListForInput(uniquePlateCandidates([...parsePlateCandidates(currentInput), ...normalizedCandidates])),
-    );
-
-    const platesToCheck = normalizedCandidates.filter((plate) => !knownPlateSetRef.current.has(plate));
-    if (platesToCheck.length === 0) {
-      return;
-    }
-
-    const queuedAt = new Date();
-    for (const plate of platesToCheck) {
-      knownPlateSetRef.current.add(plate);
-    }
-
-    setResults((currentResults) => [
-      ...currentResults,
-      ...platesToCheck.map((plate) => ({
-        plate,
-        status: "CHECKING" as const,
-        timestamp: queuedAt,
-        error: "Queued",
-      })),
-    ]);
-
-    if (activePlatesRef.current.length === 0) {
-      const [activeBatch, remainingPlates] = splitPlateCandidateBatch(platesToCheck);
-      activePlatesRef.current = activeBatch;
-      queuedPlatesRef.current = uniquePlateCandidates([...queuedPlatesRef.current, ...remainingPlates]);
-      setPlates(activeBatch);
-      return;
-    }
-
-    const nextQueuedPlates = uniquePlateCandidates([...queuedPlatesRef.current, ...platesToCheck]);
-    queuedPlatesRef.current = nextQueuedPlates;
-  }
-
   const handleCheckPlates = () => {
+    if (isChecking) return;
     if (parsedPlates.length === 0) {
-      alert("Please enter at least one plate idea.");
+      setGenerationError("Enter at least one plate idea.");
       return;
     }
-
-    queuePlateCandidates(parsedPlates);
+    setGenerationProgress(null);
+    startRun({ mode: "manual", plates: parsedPlates, requestId: Date.now() });
   };
 
   const handleGeneratePlates = () => {
+    if (isChecking) return;
     const prompt = generationPrompt.trim();
-
     if (prompt.length < 3) {
       setGenerationError("Enter a prompt with at least 3 characters.");
       return;
     }
-
-    setGenerationError("");
     setGenerationProgress({
-      message: "Starting your plate ideas...",
+      message: "Finding ideas and connecting to the DMV...",
       generatedCount: 0,
-      updatedAt: new Date(),
+      targetCount: quick ? QUICK_IDEA_COUNT : undefined,
     });
-    const requestId = Date.now();
-    activeGenerationRequestRef.current = requestId;
-    setGenerationRequest({
-      prompt,
-      requestId,
-    });
+    setIsGenerating(true);
+    startRun({ mode: "generate", prompt, quick, requestId: Date.now() });
   };
 
   const handleStop = () => {
-    const stoppedGeneration = activeGenerationRequestRef.current !== null;
-    activeGenerationRequestRef.current = null;
-    setGenerationRequest(null);
-    if (stoppedGeneration) {
-      setGenerationProgress((currentProgress) =>
-        currentProgress
-          ? {
-              ...currentProgress,
-              message: "Idea generation stopped before finishing.",
-              updatedAt: new Date(),
-            }
-          : null,
-      );
-    }
-    result.reset();
-    activePlatesRef.current = [];
-    queuedPlatesRef.current = [];
-    setPlates([]);
-    setResults((currentResults) =>
-      currentResults.map((item) =>
-        item.status === "CHECKING" ? { ...item, status: "ERROR", error: "Stopped before completion.", timestamp: new Date() } : item,
-      ),
-    );
+    finishRun("Run stopped.", "Stopped before completion.");
   };
 
   const handleClear = () => {
-    activeGenerationRequestRef.current = null;
-    activePlatesRef.current = [];
-    queuedPlatesRef.current = [];
-    knownPlateSetRef.current = new Set();
-    setInputText("");
-    setPlates([]);
+    activeRequestRef.current = null;
+    setSearchRequest(null);
+    setIsGenerating(false);
+    setInput({ text: "", plates: [] });
+    setChecksUnavailable(false);
     setResults([]);
     setGenerationProgress(null);
     setGenerationError("");
-    setGenerationRequest(null);
     setFilter("all");
     setResultQuery("");
   };
 
-  const counts = useMemo(
-    () => ({
-      available: plateResults.filter((r) => r.status === "AVAILABLE").length,
-      unavailable: plateResults.filter((r) => r.status === "UNAVAILABLE").length,
-      invalid: plateResults.filter((r) => r.status === "INVALID").length,
-      error: plateResults.filter((r) => r.status === "ERROR").length,
-      checking: plateResults.filter((r) => r.status === "CHECKING").length,
-      totalChecked: plateResults.filter((r) => r.status !== "CHECKING").length,
-    }),
-    [plateResults],
-  );
+  const counts = useMemo(() => {
+    const totals: Record<Lowercase<PlateResultStatus>, number> = {
+      available: 0,
+      unavailable: 0,
+      invalid: 0,
+      error: 0,
+      checking: 0,
+      unchecked: 0,
+    };
+    for (const row of plateResults) totals[row.status.toLowerCase() as Lowercase<PlateResultStatus>]++;
+    return { ...totals, totalChecked: totals.available + totals.unavailable + totals.invalid };
+  }, [plateResults]);
 
   const filteredAndSortedResults = useMemo(() => {
     const query = resultQuery.trim().toLowerCase();
     const filtered = plateResults.filter((r) => {
-      const matchesStatus =
-        filter === "all" ||
-        (filter === "available" && r.status === "AVAILABLE") ||
-        (filter === "unavailable" && r.status === "UNAVAILABLE") ||
-        (filter === "checking" && r.status === "CHECKING") ||
-        (filter === "invalid" && r.status === "INVALID") ||
-        (filter === "error" && r.status === "ERROR");
-
-      if (!matchesStatus) {
-        return false;
-      }
+      if (filter !== "all" && filter !== r.status.toLowerCase()) return false;
 
       if (!query) {
         return true;
@@ -572,12 +542,7 @@ export default function Home() {
   };
 
   const downloadCSV = () => {
-    const csvContent = [
-      ["Plate", "Status", "Timestamp", "Error"].join(","),
-      ...filteredAndSortedResults.map((r) =>
-        [formatPlateForDisplay(r.plate), r.status, r.timestamp.toISOString(), r.error || ""].map((field) => `"${field}"`).join(","),
-      ),
-    ].join("\n");
+    const csvContent = plateResultsToCsv(filteredAndSortedResults);
 
     const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
     const link = document.createElement("a");
@@ -588,27 +553,22 @@ export default function Home() {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   const hasActiveChecks = counts.checking > 0 || isChecking;
-  const hasActiveWork = hasActiveChecks || isGenerating;
   const totalTargets = plateResults.length;
   const completionPercent = totalTargets ? Math.min(100, Math.round((counts.totalChecked / totalTargets) * 100)) : 0;
   const previewPlate = parsedPlates[0] ?? "SUNSET";
   const hasActiveResultControls = filter !== "all" || resultQuery.trim().length > 0;
   const generationProgressCount = generationProgress?.generatedCount ?? 0;
   const generationProgressTarget = generationProgress?.targetCount;
-  const generationProgressPercent = generationProgressTarget
-    ? Math.min(100, Math.round((generationProgressCount / generationProgressTarget) * 100))
-    : isGenerating
-      ? 12
-      : generationProgress
-        ? 100
-        : 0;
-  const generationProgressBarWidth = isGenerating ? Math.max(12, generationProgressPercent) : generationProgressPercent;
+  const generationProgressBarWidth = generationProgressTarget
+    ? Math.min(100, (generationProgressCount / generationProgressTarget) * 100)
+    : 100;
   const generationProgressCountLabel = generationProgressTarget
     ? `${generationProgressCount} of ${generationProgressTarget} ideas`
-    : `${generationProgressCount} ideas found`;
+    : `${generationProgressCount} ${generationProgressCount === 1 ? "idea" : "ideas"} found`;
   const filterOptions: FilterOption[] = [
     {
       id: "all",
@@ -635,6 +595,12 @@ export default function Home() {
       activeClassName: "border-[#0a56a3] bg-[#e8f3ff] text-[#0a56a3]",
     },
     {
+      id: "unchecked",
+      label: "Unchecked",
+      count: counts.unchecked,
+      activeClassName: "border-[#526172] bg-[#526172] text-white",
+    },
+    {
       id: "invalid",
       label: "Invalid",
       count: counts.invalid,
@@ -647,7 +613,7 @@ export default function Home() {
       activeClassName: "border-[#b9810a] bg-[#fff1c4] text-[#6a4a00]",
     },
   ];
-  const visibleFilterOptions = filterOptions.filter((option) => option.count !== 0 || option.id === "all");
+  const visibleFilterOptions = filterOptions.filter((option) => option.count !== 0 || option.id === "all" || option.id === filter);
 
   const stats: StatItem[] = [
     { label: "Checked", value: counts.totalChecked, className: "text-[#0a56a3]" },
@@ -657,6 +623,7 @@ export default function Home() {
     { label: "Invalid", value: counts.invalid, className: "text-[#785300]" },
     { label: "Errors", value: counts.error, className: "text-[#765100]" },
   ];
+  if (counts.unchecked) stats.push({ label: "Unchecked", value: counts.unchecked, className: "text-[#526172]" });
 
   return (
     <>
@@ -688,6 +655,7 @@ export default function Home() {
                 </label>
                 <textarea
                   id="plate-generation-prompt"
+                  maxLength={1000}
                   value={generationPrompt}
                   onChange={(event) => setGenerationPrompt(event.target.value)}
                   placeholder="Short beach-themed plates for a vintage Porsche"
@@ -713,10 +681,25 @@ export default function Home() {
                   ))}
                 </div>
 
+                <div role="group" aria-label="How many ideas" className="mt-4 flex rounded-xl border border-[#d8e0ea] bg-[#f7f9fc] p-1">
+                  {[true, false].map((isQuick) => (
+                    <button
+                      key={String(isQuick)}
+                      type="button"
+                      aria-pressed={quick === isQuick}
+                      onClick={() => setQuick(isQuick)}
+                      disabled={isChecking}
+                      className={`flex-1 rounded-lg py-2 text-xs font-bold transition focus-visible:ring-2 focus-visible:ring-[#0a56a3] ${quick === isQuick ? "bg-white text-[#0a56a3] shadow-sm" : "text-[#526172] hover:bg-white/60"}`}
+                    >
+                      {isQuick ? `Quick · Up to ${QUICK_IDEA_COUNT}` : "Explore · More ideas"}
+                    </button>
+                  ))}
+                </div>
+
                 <button
                   type="button"
                   onClick={handleGeneratePlates}
-                  disabled={isGenerating || generationPrompt.trim().length < 3}
+                  disabled={isChecking || generationPrompt.trim().length < 3}
                   className="mt-4 w-full rounded-xl border border-[#0a56a3] bg-[#0a56a3] px-4 py-3 text-sm font-black text-white shadow-[0_8px_18px_rgba(10,86,163,0.2)] transition hover:bg-[#084987] focus-visible:ring-4 focus-visible:ring-[#0a56a3]/20 focus-visible:outline-none disabled:cursor-not-allowed disabled:border-[#c8d2df] disabled:bg-[#d5dce5] disabled:text-[#7b8795] disabled:shadow-none"
                 >
                   {isGenerating ? "Generating..." : "Generate and check ideas"}
@@ -726,24 +709,42 @@ export default function Home() {
                   <output className="mt-3 block rounded-lg border border-[#8abde8] bg-[#e8f3ff] p-3" aria-live="polite">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <p className="text-sm font-black text-[#0a56a3]">{generationProgress?.message ?? "Starting your plate ideas..."}</p>
+                        <p className="text-sm font-black text-[#0a56a3]">
+                          {checksUnavailable && isGenerating
+                            ? "Finding more plate ideas."
+                            : (generationProgress?.message ?? "Starting your plate ideas...")}
+                        </p>
                         <p className="mt-1 text-xs font-semibold text-[#526172]">
-                          Availability checks start automatically as ideas appear.
+                          {checksUnavailable
+                            ? "Your ideas are in the manual list."
+                            : counts.checking
+                              ? "Checking availability with the DMV."
+                              : "Each idea appears in the results below."}
                         </p>
                       </div>
                       <span className="shrink-0 rounded-full bg-white px-2.5 py-1 text-xs font-black text-[#0a56a3] tabular-nums">
                         {generationProgressCountLabel}
                       </span>
                     </div>
-                    <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-white">
-                      <div
-                        className={`h-full rounded-full bg-[#0a56a3] transition-all duration-300 ${isGenerating ? "animate-pulse" : ""}`}
-                        style={{ width: `${generationProgressBarWidth}%` }}
-                      />
-                    </div>
+                    {isGenerating && (
+                      <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-white">
+                        <div
+                          className="h-full animate-pulse rounded-full bg-[#0a56a3] transition-all duration-300"
+                          style={{ width: `${generationProgressBarWidth}%` }}
+                        />
+                      </div>
+                    )}
                   </output>
                 )}
 
+                {checksUnavailable && (
+                  <div
+                    role="status"
+                    className="mt-3 rounded-lg border border-[#f1ca6d] bg-[#fff4d6] px-3 py-2 text-sm font-semibold text-[#765100]"
+                  >
+                    DMV checks are temporarily unavailable. Use the manual list to check the remaining ideas later.
+                  </div>
+                )}
                 {generationError && (
                   <div className="mt-3 rounded-lg border border-[#f1ca6d] bg-[#fff4d6] px-3 py-2 text-sm font-semibold text-[#765100]">
                     {generationError}
@@ -809,13 +810,13 @@ export default function Home() {
                 </details>
 
                 <div className="mt-5 flex flex-col gap-3 sm:flex-row">
-                  {hasActiveWork ? (
+                  {hasActiveChecks ? (
                     <button
                       type="button"
                       onClick={handleStop}
                       className="flex-1 rounded-lg bg-[#d6453d] px-5 py-3 text-sm font-black text-white transition hover:bg-[#bf332c] focus-visible:ring-4 focus-visible:ring-[#d6453d]/20 focus-visible:outline-none"
                     >
-                      Stop checking
+                      Stop run
                     </button>
                   ) : (
                     <button
@@ -833,7 +834,7 @@ export default function Home() {
                 <PanelHeader kicker="Step 2" title="Run progress" description="Track completion and keep the outcome mix visible." />
                 <div className="mt-4">
                   <div className="flex items-center justify-between text-xs font-bold text-[#526172]">
-                    <span>{totalTargets > 0 ? "Queued checks" : "No queued checks"}</span>
+                    <span>{totalTargets > 0 ? "Ideas checked" : "No queued checks"}</span>
                     <span className="tabular-nums">
                       {counts.totalChecked} / {totalTargets}
                     </span>
@@ -851,19 +852,6 @@ export default function Home() {
                   ))}
                 </div>
               </div>
-
-              {systemMessages.length > 0 && (
-                <div className="surface-card rounded-[24px] p-4">
-                  <h3 className="text-sm font-bold text-[#344054]">System status</h3>
-                  <div className="mt-3 space-y-2 text-sm text-[#667587]">
-                    {systemMessages.slice(-3).map((msg) => (
-                      <div key={`${msg.timestamp.toISOString()}-${msg.error ?? "system"}`} className="border-l-2 border-[#ffd84d] pl-3">
-                        {msg.error}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
             </section>
 
             <section className="surface-card min-w-0 overflow-hidden rounded-[24px]" aria-label="Plate availability results">
@@ -872,7 +860,7 @@ export default function Home() {
                   <PanelHeader
                     kicker="Step 3"
                     title="Availability results"
-                    description={`Showing ${filteredAndSortedResults.length} of ${plateResults.length} plate checks.`}
+                    description={`Showing ${filteredAndSortedResults.length} of ${plateResults.length} plate ideas.`}
                   />
 
                   <div className="flex flex-col gap-3 sm:flex-row">

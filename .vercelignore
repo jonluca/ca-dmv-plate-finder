@@ -1,0 +1,6 @@
+.env
+.env.*
+.idea/
+.claude/
+.playwright-cli/
+*.tsbuildinfo

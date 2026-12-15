@@ -43,6 +43,9 @@ const oversizedBatch = Array.from({ length: MAX_PLATES_PER_CHECK + 1 }, (_, inde
 const [activeBatch, queuedBatch] = splitPlateCandidateBatch(oversizedBatch);
 assert.equal(activeBatch.length, MAX_PLATES_PER_CHECK);
 assert.deepEqual(queuedBatch, ["PLATE-1000"]);
+const encodedPairLength = encodeURIComponent('"SOL","A/B"').length;
+assert.deepEqual(splitPlateCandidateBatch(["SOL", "A/B", "DAY"], encodedPairLength), [["SOL", "A/B"], ["DAY"]]);
+assert.deepEqual(splitPlateCandidateBatch(["SOL", "A/B"], encodedPairLength - 1), [["SOL"], ["A/B"]]);
 
 assertValid(" ca1969 ", "CA1969");
 assertValid("go/car", "GO/CAR");

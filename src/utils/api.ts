@@ -4,7 +4,7 @@
  *
  * We also create a few inference helpers for input and output types.
  */
-import { httpBatchLink, loggerLink, splitLink, unstable_httpSubscriptionLink } from "@trpc/client";
+import { httpBatchLink, loggerLink, splitLink, httpSubscriptionLink } from "@trpc/client";
 import { createTRPCNext } from "@trpc/next";
 import type { inferRouterInputs, inferRouterOutputs } from "@trpc/server";
 import superjson from "superjson";
@@ -34,7 +34,7 @@ export const api = createTRPCNext<AppRouter>({
           condition(op) {
             return op.type === "subscription";
           },
-          true: unstable_httpSubscriptionLink({
+          true: httpSubscriptionLink({
             url: `${getBaseUrl()}/api/trpc`,
             transformer: superjson,
           }),
