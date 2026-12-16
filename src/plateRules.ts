@@ -3,7 +3,8 @@ export const MAX_PERSONALIZED_PLATE_LENGTH = 7;
 export const MAX_PLATES_PER_CHECK = 1000;
 export const QUICK_IDEA_COUNT = 24;
 
-const VALID_PLATE_CHARACTERS = /^[A-Z1-9*/]+$/;
+// Give zero its own message instead of also reporting a general character error.
+const UNSUPPORTED_CHARACTERS = /[^A-Z0-9*/]/;
 const PLATE_TOKEN_SEPARATOR = /[,;\r\n]+/;
 
 const REGULAR_SERIES_RESTRICTIONS = [
@@ -97,22 +98,20 @@ export function validatePlateCandidate(value: string): PlateValidationResult {
   const errors: string[] = [];
 
   if (plate.length < MIN_PERSONALIZED_PLATE_LENGTH || plate.length > MAX_PERSONALIZED_PLATE_LENGTH) {
-    errors.push(
-      `California 1960s Legacy personalized plates must be ${MIN_PERSONALIZED_PLATE_LENGTH}-${MAX_PERSONALIZED_PLATE_LENGTH} characters.`,
-    );
+    errors.push(`Use ${MIN_PERSONALIZED_PLATE_LENGTH}-${MAX_PERSONALIZED_PLATE_LENGTH} characters.`);
   }
 
   if (plate.includes("0")) {
-    errors.push("The DMV does not allow zero (0); use the letter O when appropriate.");
+    errors.push("Use the letter O instead of zero (0).");
   }
 
-  if (plate && !VALID_PLATE_CHARACTERS.test(plate)) {
-    errors.push("Use only letters, digits 1-9, spaces for full spaces, and / for half-spaces.");
+  if (UNSUPPORTED_CHARACTERS.test(plate)) {
+    errors.push("Use only letters, digits 1-9, spaces and /.");
   }
 
   const visibleCharacters = plate.replace(/[*/]/g, "");
   if (visibleCharacters.length < MIN_PERSONALIZED_PLATE_LENGTH) {
-    errors.push("A configuration must include at least two letters or numbers.");
+    errors.push("Include at least two letters or numbers.");
   }
 
   const compactPlate = visibleCharacters;

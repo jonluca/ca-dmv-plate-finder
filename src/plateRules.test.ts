@@ -56,6 +56,8 @@ assertValid("go  car", "GO**CAR");
 assertInvalid("A", "2-7 characters");
 assertInvalid("ABCDEFGH", "2-7 characters");
 assertInvalid("A0", "zero");
+assert.equal(validatePlateCandidate("A0").errors.length, 1);
+assertInvalid("A0!", "Use only letters");
 assertInvalid("A-", "Use only letters");
 assertInvalid("*/", "at least two letters or numbers");
 

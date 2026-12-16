@@ -1,6 +1,6 @@
 {
-  "name": "CA DMV Plate Finder",
-  "short_name": "DMV Finder",
+  "name": "California Plate Finder",
+  "short_name": "Plate Finder",
   "description": "Check California DMV license plate availability",
   "icons": [
     {
@@ -29,8 +29,8 @@
       "type": "image/png"
     }
   ],
-  "theme_color": "#003d7a",
-  "background_color": "#000000",
+  "theme_color": "#faf9f5",
+  "background_color": "#faf9f5",
   "display": "standalone",
   "start_url": "/"
 }
