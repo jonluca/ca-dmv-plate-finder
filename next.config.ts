@@ -2,5 +2,7 @@ import type { NextConfig } from "next";
 
 export default {
   reactStrictMode: true,
-  i18n: { locales: ["en"], defaultLocale: "en" },
+  async redirects() {
+    return [{ source: "/en", destination: "/", permanent: true }];
+  },
 } satisfies NextConfig;

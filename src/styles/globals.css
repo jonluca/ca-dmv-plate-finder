@@ -42,9 +42,6 @@ img,
 svg {
   display: block;
 }
-h1 img {
-  height: auto;
-}
 .sr-only {
   position: absolute;
   width: 1px;
@@ -130,7 +127,7 @@ main {
 }
 .scene {
   position: relative;
-  margin: clamp(8px, calc(16svh - 94px), 100px) auto 22px;
+  margin: clamp(8px, 16svh - 110px, 100px) auto 16px;
   height: clamp(224px, 31svh, 270px);
   display: grid;
   place-items: center;
@@ -157,6 +154,12 @@ main {
 .scene .legacy-plate {
   width: min(56%, 40svh);
   min-width: 284px;
+}
+.intro {
+  margin-bottom: 12px;
+  text-align: center;
+  text-wrap: balance;
+  color: var(--muted);
 }
 .modes {
   display: flex;
@@ -367,6 +370,10 @@ h2 {
 dialog p {
   margin-top: 14px;
   color: var(--muted);
+}
+dialog a {
+  color: var(--ink);
+  text-underline-offset: 3px;
 }
 dialog ul {
   padding-left: 16px;
@@ -639,7 +646,7 @@ time {
     height: 80px;
   }
   .scene {
-    margin-block: 8px 10px;
+    margin-block: 0 6px;
   }
   footer {
     padding-block: 22px 14px;
@@ -663,6 +670,7 @@ time {
   }
   h1 img {
     width: 32px;
+    height: 32px;
   }
   .help-button {
     gap: 5px;
@@ -676,7 +684,12 @@ time {
   }
   .scene {
     height: clamp(152px, 24svh, 212px);
-    margin: clamp(10px, 10svh - 33px, 70px) auto 16px;
+    margin: clamp(4px, 10svh - 44px, 54px) auto 10px;
+  }
+  .intro {
+    font-size: 14px;
+    max-width: 24em;
+    margin: 0 auto 8px;
   }
   .scene .legacy-plate {
     min-width: 0;
@@ -833,6 +846,7 @@ time {
   }
   h1 img {
     width: 28px;
+    height: 28px;
   }
   .help-button svg,
   .starters button svg,

@@ -17,10 +17,10 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import Head from "next/head";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LegacyPlate } from "~/components/LegacyPlate";
 import { PlateResults, statuses } from "~/components/PlateResults";
+import { SiteHead, siteName } from "~/components/SiteHead";
 import { plateResultsToCsv } from "~/plateResultCsv";
 import {
   sortPlateResults,
@@ -59,7 +59,7 @@ function Header() {
     <header>
       <h1>
         <img src="/favicon.svg" alt="" width="38" height="38" />
-        California Plate Finder
+        {siteName}
       </h1>
       <button className="help-button" type="button" onClick={() => rules.current?.showModal()}>
         <BookOpen size={17} aria-hidden />
@@ -79,7 +79,17 @@ function Header() {
           <li>Type a space for a full space or a slash (/) for a half space.</li>
           <li>Some combinations are reserved for regular DMV plate series.</li>
         </ul>
-        <p>Availability can change. The California DMV makes the final decision on your application.</p>
+        <p>
+          Checking a plate doesn’t reserve it. The California DMV makes the final decision when you{" "}
+          <a
+            href="https://www.dmv.ca.gov/portal/vehicle-registration/license-plates-decals-and-placards/license-plates/order-special-interest-and-personalized-license-plates/"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            apply for a personalized plate
+          </a>
+          .
+        </p>
       </dialog>
     </header>
   );
@@ -300,24 +310,17 @@ export default function Home() {
 
   return (
     <>
-      <Head>
-        <title>California Plate Finder</title>
-        <meta
-          name="description"
-          content="Find personalized California plate ideas and check availability with the DMV. Preview your design on a black and gold 1960s Legacy plate."
-        />
-        <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-        <link rel="apple-touch-icon" sizes="192x192" href="/icon-192x192.png" />
-        <link rel="manifest" href="/site.webmanifest" />
-        <meta name="theme-color" content="#faf9f5" />
-      </Head>
+      <SiteHead />
       <div className={compact ? "app compact" : "app"}>
         <Header />
         <main>
           {!compact && (
-            <div className="scene">
-              <LegacyPlate plate={preview} />
-            </div>
+            <>
+              <div className="scene">
+                <LegacyPlate plate={preview} />
+              </div>
+              <p className="intro">Check availability for personalized California license plates.</p>
+            </>
           )}
           <section aria-label="Find a plate">
             <div className="modes" role="group" aria-label="Input method">
