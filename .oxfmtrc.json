@@ -5,7 +5,6 @@
   "semi": true,
   "tabWidth": 2,
   "trailingComma": "all",
-  "sortTailwindcss": true,
   "sortPackageJson": false,
   "ignorePatterns": [".next/**", "node_modules/**", "next-env.d.ts", "tsconfig.tsbuildinfo", "bun.lock"]
 }

@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1100 270" fill="none" stroke="#625b4d" stroke-linecap="round" stroke-linejoin="round">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 270" fill="none" stroke="#625b4d" stroke-linecap="round" stroke-linejoin="round">
   <defs>
     <linearGradient id="edges">
       <stop stop-color="white" stop-opacity="0"/>
@@ -19,17 +19,17 @@
     <g id="palm" fill="#544d40" stroke="none">
       <path d="M-3 1Q21 44 17 144L27 144Q26 54 2 0Z"/>
       <path d="M20 136l3 -1M20 126l4 -1M20 119h2M21 115h3M20 100h3M20 95h3M20 88h2M18 79l3 -1M18 74h1M17 67l3 -1M16 61l3 -1M15 54l3 -1M14 49l2 -1M12 42l2 -1M11 38l3 -1M10 33l2 -1M8 26l2 -1" fill="none" stroke="#faf9f5" stroke-width=".8"/>
-      <use xlink:href="#frond" transform="rotate(-51) scale(.82 .9)"/>
-      <use xlink:href="#frond" transform="rotate(-23) scale(1.06 .92)"/>
-      <use xlink:href="#frond" transform="rotate(7) scale(1.12 1.16)"/>
-      <use xlink:href="#frond" transform="rotate(34) scale(.93 1.1)"/>
-      <use xlink:href="#frond" transform="rotate(60) scale(.87 1.06)"/>
-      <use xlink:href="#frond" transform="scale(-1 1) rotate(-57) scale(.65 .79)"/>
-      <use xlink:href="#frond" transform="scale(-1 1) rotate(-32) scale(.9 .88)"/>
-      <use xlink:href="#frond" transform="scale(-1 1) rotate(-5) scale(1.04 1.12)"/>
-      <use xlink:href="#frond" transform="scale(-1 1) rotate(22) scale(.95 1.16)"/>
-      <use xlink:href="#frond" transform="scale(-1 1) rotate(44) scale(.87 1)"/>
-      <use xlink:href="#frond" transform="scale(-1 1) rotate(71) scale(.73 .94)"/>
+      <use href="#frond" transform="rotate(-51) scale(.82 .9)"/>
+      <use href="#frond" transform="rotate(-23) scale(1.06 .92)"/>
+      <use href="#frond" transform="rotate(7) scale(1.12 1.16)"/>
+      <use href="#frond" transform="rotate(34) scale(.93 1.1)"/>
+      <use href="#frond" transform="rotate(60) scale(.87 1.06)"/>
+      <use href="#frond" transform="scale(-1 1) rotate(-57) scale(.65 .79)"/>
+      <use href="#frond" transform="scale(-1 1) rotate(-32) scale(.9 .88)"/>
+      <use href="#frond" transform="scale(-1 1) rotate(-5) scale(1.04 1.12)"/>
+      <use href="#frond" transform="scale(-1 1) rotate(22) scale(.95 1.16)"/>
+      <use href="#frond" transform="scale(-1 1) rotate(44) scale(.87 1)"/>
+      <use href="#frond" transform="scale(-1 1) rotate(71) scale(.73 .94)"/>
       <path d="M-3 14L2 21L2 15L11 23L8 13L13 17L9 4L-10 3L-11 17L-7 12L-7 22Z"/>
       <path d="M-14 21Q-8 4 -2 3M-36 -8Q-20 -14 -3 -2M-26 -24Q-12 -22 -5 -8M25 -21Q11 -18 3 -4M36 -1Q19 -9 4 0M4 3Q20 11 23 26M3 6L5 13" stroke="#faf9f5" fill="none" stroke-width=".74"/>
     </g>
@@ -47,13 +47,13 @@
       <path d="M71 78h39l5 -3 12 1q5 -7 13 -5 5 -2 9 2h12l8 4h23M125 81h45m6 0h29M182 63h26m-11 -3h22m-7 3h12M313 94h31l5 -2 7 1 11 -4 13 1 17 4M300 101h29m5 -3h19"/>
       <path d="M736 91h12l8 -4 7 1 7 -3 12 3 5 3h19M776 95h-20M930 76h18l13 -4 13 2 11 -6 11 2 9 -3 13 1 12 6h21M972 80h51M955 80h8"/>
     </g>
-    <use xlink:href="#gull" transform="translate(180 50) rotate(-13) scale(.82)"/>
-    <use xlink:href="#gull" transform="translate(201 41) rotate(21) scale(.54)"/>
-    <use xlink:href="#gull" transform="translate(162 39) rotate(19) scale(.42)"/>
-    <use xlink:href="#gull" transform="translate(337 78) rotate(-6) scale(.5)"/>
-    <use xlink:href="#gull" transform="translate(352 68) rotate(17) scale(.33)"/>
-    <use xlink:href="#gull" transform="translate(946 59) rotate(4) scale(.72)"/>
-    <use xlink:href="#gull" transform="translate(963 48) rotate(-10) scale(.5)"/>
+    <use href="#gull" transform="translate(180 50) rotate(-13) scale(.82)"/>
+    <use href="#gull" transform="translate(201 41) rotate(21) scale(.54)"/>
+    <use href="#gull" transform="translate(162 39) rotate(19) scale(.42)"/>
+    <use href="#gull" transform="translate(337 78) rotate(-6) scale(.5)"/>
+    <use href="#gull" transform="translate(352 68) rotate(17) scale(.33)"/>
+    <use href="#gull" transform="translate(946 59) rotate(4) scale(.72)"/>
+    <use href="#gull" transform="translate(963 48) rotate(-10) scale(.5)"/>
     <!-- Receding ridges and the Pacific -->
     <g stroke-width=".85" fill="#faf9f5">
       <path d="M-5 90L47 81L70 92L78 91L105 103L125 103L140 110L145 109L161 115L174 117L189 132L200 136L210 136L236 149L262 156H-3Z" stroke="#afa998"/>
@@ -94,18 +94,18 @@
       <path fill="url(#hatch)" d="M-3 126L29 136L47 141L74 151L88 148L93 156L87 163L104 176L97 178L101 186L115 186L113 191L120 206L118 211L144 222L123 221L117 216L103 220L75 216L58 221L-3 217Z"/>
       <path d="M73 157L86 161L91 170L88 175L100 191L99 198L109 204L112 213M64 164L79 168L82 180L92 190L94 209M117 179L121 182L124 190L132 194L133 201M128 168L121 169M126 181L131 185L131 190M73 136L82 134L92 145M170 194l7 -4 8 4h-15ZM286 190l7 -3 7 1 5 3h-19Z"/>
     </g>
-    <use xlink:href="#scrub" transform="translate(231 137) rotate(-4) scale(.91 .84)"/>
-    <use xlink:href="#scrub" transform="translate(270 131) rotate(3) scale(.61 .62)"/>
-    <use xlink:href="#scrub" transform="translate(35 99) rotate(12) scale(1 .88)"/>
-    <use xlink:href="#scrub" transform="translate(69 111) rotate(36) scale(.87 .92)"/>
-    <use xlink:href="#scrub" transform="translate(83 130) rotate(21) scale(.74 .73)"/>
-    <use xlink:href="#scrub" transform="translate(12 118) rotate(18) scale(1.1 1.35)"/>
-    <use xlink:href="#scrub" transform="translate(45 138) rotate(12)"/>
+    <use href="#scrub" transform="translate(231 137) rotate(-4) scale(.91 .84)"/>
+    <use href="#scrub" transform="translate(270 131) rotate(3) scale(.61 .62)"/>
+    <use href="#scrub" transform="translate(35 99) rotate(12) scale(1 .88)"/>
+    <use href="#scrub" transform="translate(69 111) rotate(36) scale(.87 .92)"/>
+    <use href="#scrub" transform="translate(83 130) rotate(21) scale(.74 .73)"/>
+    <use href="#scrub" transform="translate(12 118) rotate(18) scale(1.1 1.35)"/>
+    <use href="#scrub" transform="translate(45 138) rotate(12)"/>
     <path d="M-4 161L38 162L49 172L71 176L76 186L88 191L87 198L95 207L97 219L104 224L108 228L134 233L109 237L84 234L62 239L-4 231Z" fill="#faf9f5"/>
     <path d="M-4 167L35 166L47 174L67 179L65 184L75 188L84 192L80 198L95 211L88 217L102 227L119 232L106 235L81 230L62 237L-4 227Z" fill="url(#hatch)"/>
     <path d="M57 180L62 190L74 192L78 197L75 200L82 204L82 214M70 192L67 201L77 212L78 220L83 225M94 218L97 224L101 227M76 229L64 219L62 211L49 199M109 238h38m-15 -11h31m-29 6h50m-25 7h22m-8 -13h19m-8 7h27m15 8h15m-72 2h17m15 -4h13"/>
-    <use xlink:href="#scrub" transform="translate(40 169) rotate(15) scale(.87 .9)"/>
-    <use xlink:href="#scrub" transform="translate(92 150) rotate(30) scale(.7 .8)"/>
+    <use href="#scrub" transform="translate(40 169) rotate(15) scale(.87 .9)"/>
+    <use href="#scrub" transform="translate(92 150) rotate(30) scale(.7 .8)"/>
     <!-- The headlands -->
     <g fill="#faf9f5">
       <path stroke="#a59d8e" d="M746 160L755 156L761 156L768 151L783 149L791 146L806 146L820 139L827 139L842 133L852 133L857 128L869 123L879 122L883 119L893 119L902 112L921 111L924 108L948 108L952 105L974 103L993 106L1017 99L1039 106L1066 96L1103 95V165L803 163L794 161Z"/>
@@ -125,11 +125,11 @@
       <path d="M929 160L948 159M967 157L984 156M998 154Q1005 152 1000 149M986 145L973 143M957 138L968 136M992 134L1002 133"/>
     </g>
     <path d="M865 154L875 149L911 145L922 142L926 143L937 140L950 143L979 143L991 147L988 151L981 152L955 154L946 155L928 154L931 151L926 148Z" fill="url(#hatch)"/>
-    <use xlink:href="#scrub" transform="translate(940 148) rotate(2) scale(.6 .5)"/>
-    <use xlink:href="#scrub" transform="translate(968 151) scale(.48 .38)"/>
-    <use xlink:href="#scrub" transform="translate(923 130) scale(.4 .31)"/>
-    <use xlink:href="#scrub" transform="translate(975 128) scale(.53 .5)"/>
-    <use xlink:href="#scrub" transform="translate(1052 121) scale(.9 .78)"/>
+    <use href="#scrub" transform="translate(940 148) rotate(2) scale(.6 .5)"/>
+    <use href="#scrub" transform="translate(968 151) scale(.48 .38)"/>
+    <use href="#scrub" transform="translate(923 130) scale(.4 .31)"/>
+    <use href="#scrub" transform="translate(975 128) scale(.53 .5)"/>
+    <use href="#scrub" transform="translate(1052 121) scale(.9 .78)"/>
     <g fill="#faf9f5">
       <path d="M870 170Q916 162 958 164L1003 161Q1039 157 1009 146L977 138L1017 134L1035 130L1058 130L1071 123L1101 121V235H969L939 211L898 210Z"/>
       <path fill="url(#hatch)" d="M940 168L992 164L1011 161L1027 156L1022 148L1002 141L1025 136L1038 132L1061 132L1078 126H1103V149L1086 147L1072 153L1056 151L1041 159L1035 167L1007 176L968 173Z"/>
@@ -140,10 +140,10 @@
       <path d="M1067 142L1068 136M1057 139L1058 133M1091 162L1091 153M1072 169L1072 160M1045 173L1045 163M1012 176L1012 166M985 179L985 170M1093 156L1074 163L1045 166L1012 169L985 173M1011 197L1011 213M1054 202V219M1097 204V223M973 201L1012 202L1099 210M975 205L1012 206L1100 214" stroke-width="1.3"/>
     </g>
     <!-- Two fan palms and rocky foreshore -->
-    <use xlink:href="#palm" transform="translate(805 53) rotate(-6) scale(1.12 .95)"/>
-    <use xlink:href="#palm" transform="translate(906 79) rotate(9) scale(-.79 .75)"/>
-    <use xlink:href="#palm" transform="translate(1000 92) rotate(-4) scale(.27 .25)"/>
-    <use xlink:href="#palm" transform="translate(1019 101) scale(-.2 .18)"/>
+    <use href="#palm" transform="translate(805 53) rotate(-6) scale(1.12 .95)"/>
+    <use href="#palm" transform="translate(906 79) rotate(9) scale(-.79 .75)"/>
+    <use href="#palm" transform="translate(1000 92) rotate(-4) scale(.27 .25)"/>
+    <use href="#palm" transform="translate(1019 101) scale(-.2 .18)"/>
     <g stroke-width="1.1" fill="#faf9f5">
       <path d="M760 188L772 185L780 179L785 180L801 171L810 173L819 169L838 173L849 176L862 176L873 180L883 180L891 184L908 181L922 185L935 195L951 196L973 206L999 210L1021 218L1055 222L1065 233L1037 241L965 237L900 241L872 228L863 217L848 213L830 207L821 199L807 198L806 192L785 189Z"/>
       <path fill="url(#hatch)" d="M761 188L776 184L789 181L799 174H813L817 171L825 172L831 177L824 182L829 189L824 194L809 184L800 181L789 188L802 186L820 195L807 197L801 191L787 189Z"/>
@@ -162,16 +162,16 @@
       <path fill="url(#crosshatch)" d="M911 243L923 232L932 227L943 229L963 222L961 230L974 234L979 231L995 235L1005 228L1019 225L1035 232L1031 241L975 240L955 233L933 238L927 243Z"/>
       <path fill="none" stroke-width=".85" d="M818 201L824 194L817 190M821 206L830 203L839 195L843 194L848 189L854 188M833 208L841 207L845 202M849 208L857 206L863 197L870 191L877 191M864 221L868 207L873 202L880 193M874 209L872 217L879 215M885 206L892 200L892 197L907 193M889 228L897 221L896 215L903 207L907 197M895 231L902 220L902 216L908 212L914 202L922 200M904 240L910 236L914 237L922 227L933 221M913 225L917 222L922 216M932 243L943 236L951 238L958 233L965 236M960 221L965 217L969 217L980 222M983 244L988 237L996 235L1005 226L1019 224L1027 229M1012 240L1025 237L1036 243"/>
     </g>
-    <use xlink:href="#scrub" transform="translate(789 178) rotate(-11) scale(.7 .62)"/>
-    <use xlink:href="#scrub" transform="translate(806 174) rotate(-4) scale(.72 .91)"/>
-    <use xlink:href="#scrub" transform="translate(814 177) rotate(-7)"/>
-    <use xlink:href="#scrub" transform="translate(844 175) rotate(7) scale(.85 1.1)"/>
-    <use xlink:href="#scrub" transform="translate(861 184) rotate(-5) scale(1.2 1.42)"/>
-    <use xlink:href="#scrub" transform="translate(890 185) rotate(6)"/>
-    <use xlink:href="#scrub" transform="translate(912 192) rotate(8) scale(1.1 1.3)"/>
-    <use xlink:href="#scrub" transform="translate(945 203) rotate(12) scale(1.25 1.5)"/>
-    <use xlink:href="#scrub" transform="translate(978 211) rotate(10)"/>
-    <use xlink:href="#scrub" transform="translate(995 218) rotate(1) scale(1.3 1.2)"/>
+    <use href="#scrub" transform="translate(789 178) rotate(-11) scale(.7 .62)"/>
+    <use href="#scrub" transform="translate(806 174) rotate(-4) scale(.72 .91)"/>
+    <use href="#scrub" transform="translate(814 177) rotate(-7)"/>
+    <use href="#scrub" transform="translate(844 175) rotate(7) scale(.85 1.1)"/>
+    <use href="#scrub" transform="translate(861 184) rotate(-5) scale(1.2 1.42)"/>
+    <use href="#scrub" transform="translate(890 185) rotate(6)"/>
+    <use href="#scrub" transform="translate(912 192) rotate(8) scale(1.1 1.3)"/>
+    <use href="#scrub" transform="translate(945 203) rotate(12) scale(1.25 1.5)"/>
+    <use href="#scrub" transform="translate(978 211) rotate(10)"/>
+    <use href="#scrub" transform="translate(995 218) rotate(1) scale(1.3 1.2)"/>
     <path d="M742 182h17m-23 10h32m-6 1h13m-7 5h22m-9 5h24m-30 6h23m-16 4h31m-10 3h35m-53 3h20m7 3h32m-25 4h13m-19 5h25m6 0h28m-21 5h11m-28 2h27m-73 3h25m1 4h24m10 -2h28m-8 4h29m-18 5h39M706 211h19m8 0h24M745 184h11M766 217h11M709 228h13m-24 8h19m33 9h16" stroke-width=".93"/>
     <path fill="url(#hatch)" d="M761 203L765 200L771 200L774 203ZM788 222L793 219L800 220L802 222ZM826 227L833 222L840 226ZM848 241L859 236L871 238L875 241Z"/>
   </g>

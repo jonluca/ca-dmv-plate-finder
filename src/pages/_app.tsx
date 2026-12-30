@@ -1,15 +1,6 @@
-import { type AppType } from "next/app";
-
-import { api } from "~/utils/api";
-
+import type { AppProps } from "next/app";
 import "~/styles/globals.css";
 
-const MyApp: AppType = ({ Component, pageProps }) => {
-  return (
-    <div className="font-sans">
-      <Component {...pageProps} />
-    </div>
-  );
-};
-
-export default api.withTRPC(MyApp);
+export default function App({ Component, pageProps }: AppProps) {
+  return <Component {...pageProps} />;
+}

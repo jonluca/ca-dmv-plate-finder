@@ -1,74 +1,36 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 
-import { PlateFinder } from "./plateFinder.js";
-import { existsSync } from "fs";
-import { createReadStream, writeFileSync } from "fs";
-import { createInterface } from "readline";
+import { open, rename, rm, writeFile } from "node:fs/promises";
 import { combinationsWithReplacement } from "combinatorial-generators";
-import {
-  formatPlateForDisplay,
-  MAX_PERSONALIZED_PLATE_LENGTH,
-  MIN_PERSONALIZED_PLATE_LENGTH,
-  validatePlateCandidate,
-} from "./plateRules.js";
-
-const COMBO_LENGTH = 3;
+import { MAX_DMV_SESSIONS } from "./dmvRequestLimiter";
+import { PlateFinder } from "./plateFinder";
+import { formatPlateForDisplay, validatePlateCandidate } from "./plateRules";
 
 export async function* getNextPlate(platesFile = "plates.txt"): AsyncGenerator<string> {
-  // Check if plates.txt exists
-  if (existsSync(platesFile)) {
-    console.log(`Reading plates from ${platesFile}...`);
-
-    // Stream lines from the file
-    const fileStream = createReadStream(platesFile);
-    const rl = createInterface({
-      input: fileStream,
-      crlfDelay: Infinity, // Handle both \n and \r\n line endings
-    });
-    const seenPlates = new Set<string>();
-
-    try {
-      for await (const line of rl) {
-        const trimmedLine = line.trim();
-        if (!trimmedLine) {
-          continue;
-        }
-
-        const validation = validatePlateCandidate(trimmedLine);
-        if (validation.valid) {
-          if (seenPlates.has(validation.plate)) {
-            continue;
-          }
-
-          seenPlates.add(validation.plate);
-          yield validation.plate;
-        } else {
-          console.warn(`Skipping invalid plate ${formatPlateForDisplay(validation.plate || trimmedLine)}: ${validation.errors.join("; ")}`);
-        }
-      }
-    } finally {
-      rl.close();
-      fileStream.destroy();
-    }
-  } else {
-    console.log(`No plates.txt found, generating ${COMBO_LENGTH}-character combinations...`);
-
-    // Fall back to generating combinations
-    const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ123456789";
-
-    for (const combo of combinationsWithReplacement(chars, COMBO_LENGTH)) {
+  await using file = await open(platesFile).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  });
+  if (!file) {
+    console.log(`No ${platesFile} found, generating 3-character combinations...`);
+    for (const combo of combinationsWithReplacement("ABCDEFGHIJKLMNOPQRSTUVWXYZ123456789", 3)) {
       yield combo.join("");
     }
+    return;
+  }
+
+  console.log(`Reading plates from ${platesFile}...`);
+  const seen = new Set<string>();
+  for await (const line of file.readLines()) {
+    const { plate, valid, errors } = validatePlateCandidate(line);
+    if (!plate || seen.has(plate)) continue;
+    seen.add(plate);
+    if (valid) yield plate;
+    else console.warn(`Skipping invalid plate ${formatPlateForDisplay(plate)}: ${errors.join(" ")}`);
   }
 }
 
-interface CliWorker {
-  initialize(): Promise<void>;
-  run(): Promise<void>;
-  close(): Promise<void>;
-  availablePlates: string[];
-  platesChecked: number;
-}
+type CliWorker = Pick<PlateFinder, "initialize" | "run" | "close" | "availablePlates" | "platesChecked">;
 
 interface CliOptions {
   numParallel?: string;
@@ -77,57 +39,56 @@ interface CliOptions {
   createFinder?: (generator: AsyncGenerator<string>, options: { signal: AbortSignal }) => CliWorker;
 }
 
-export async function main(options: CliOptions = {}): Promise<void> {
-  const numParallel = Number(options.numParallel ?? process.env.NUM_PARALLEL ?? 2);
-  if (!Number.isSafeInteger(numParallel) || numParallel < 1) {
-    throw new Error("NUM_PARALLEL must be a positive integer.");
+export async function main({
+  numParallel = process.env.NUM_PARALLEL ?? "2",
+  platesFile,
+  outputFile = "available-plates.txt",
+  createFinder = (generator, options) => new PlateFinder(generator, options),
+}: CliOptions = {}): Promise<void> {
+  const count = Number(numParallel);
+  if (!Number.isInteger(count) || count < 1 || count > MAX_DMV_SESSIONS) {
+    throw new Error(`NUM_PARALLEL must be a positive integer up to ${MAX_DMV_SESSIONS}.`);
   }
 
-  // Record the start time for performance measurement
-  const startTime = Date.now();
-
+  const start = performance.now();
   const controller = new AbortController();
   const workers: CliWorker[] = [];
-  const plateGenerator = getNextPlate(options.platesFile);
-  const createFinder = options.createFinder ?? ((generator, finderOptions) => new PlateFinder(generator, finderOptions));
-  // Attach each run to its initialization immediately so a failed run cannot
-  // reject unobserved while other sessions are still starting.
-  const workerPromises = Array.from({ length: numParallel }, async () => {
-    const worker = createFinder(plateGenerator, { signal: controller.signal });
+  const plates = getNextPlate(platesFile);
+  // Only open sessions with a valid plate to check. Each worker then draws
+  // additional work from the same file or combination generator.
+  async function* candidates(first: string) {
+    yield first;
+    yield* plates;
+  }
+  const first = await Promise.all(Array.from({ length: count }, () => plates.next()));
+  const runs = first.map(async ({ value, done }) => {
+    if (done) return;
+    const worker = createFinder(candidates(value), { signal: controller.signal });
     workers.push(worker);
     await worker.initialize();
-    if (!controller.signal.aborted) {
-      await worker.run();
-    }
+    if (!controller.signal.aborted) await worker.run();
   });
   try {
-    await Promise.all(workerPromises);
+    await Promise.all(runs);
   } finally {
     controller.abort();
-    // Stop sharing candidates before waiting for checks canceled by close().
-    // Include failed initializations: those sessions also own connections.
-    await Promise.allSettled([plateGenerator.return(undefined), ...workers.map((worker) => Promise.resolve().then(() => worker.close()))]);
-    await Promise.allSettled(workerPromises);
+    // Include partially initialized sessions and await canceled requests too.
+    await Promise.allSettled([plates.return(undefined), ...workers.map(async (worker) => worker.close()), ...runs]);
   }
 
-  // collect all the available plates and log them
-  const allAvailablePlates = workers.flatMap((worker) => worker.availablePlates);
-  const numPlatesChecked = workers.reduce((sum, worker) => sum + worker.platesChecked, 0);
-  console.log(`\nFound ${allAvailablePlates.length}/${numPlatesChecked} available plates:`);
-  // write this to available-plates.txt
-  const outputFile = options.outputFile ?? "available-plates.txt";
-  const fileContent = allAvailablePlates.sort().map(formatPlateForDisplay).join("\n");
-  writeFileSync(outputFile, fileContent);
-  console.log(`Available plates written to ${outputFile}`);
-  // Calculate and display the total execution time
-  const endTime = Date.now();
-  const totalDuration = (endTime - startTime) / 1000;
-  console.log(`\nTotal Time: ${totalDuration.toFixed(2)} seconds`);
+  const checked = workers.reduce((sum, worker) => sum + worker.platesChecked, 0);
+  if (!checked) throw new Error("No valid plates to check. Previous results were preserved.");
+  const available = workers.flatMap((worker) => worker.availablePlates).sort();
+  const temporary = `${outputFile}.${crypto.randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, available.map(formatPlateForDisplay).join("\n"));
+    await rename(temporary, outputFile);
+  } finally {
+    await rm(temporary, { force: true });
+  }
   console.log(
-    `Plate rules: California 1960s Legacy personalized plates use ${MIN_PERSONALIZED_PLATE_LENGTH}-${MAX_PERSONALIZED_PLATE_LENGTH} characters.`,
+    `Found ${available.length}/${checked} available plates in ${((performance.now() - start) / 1000).toFixed(2)}s. Saved to ${outputFile}.`,
   );
 }
 
-if (import.meta.main) {
-  await main();
-}
+if (import.meta.main) await main();

@@ -1,75 +1,47 @@
-/**
- * This is the client-side entrypoint for your tRPC API. It is used to create the `api` object which
- * contains the Next.js App-wrapper, as well as your type-safe React Query hooks.
- *
- * We also create a few inference helpers for input and output types.
- */
-import { httpBatchLink, loggerLink, splitLink, httpSubscriptionLink } from "@trpc/client";
-import { createTRPCNext } from "@trpc/next";
-import type { inferRouterInputs, inferRouterOutputs } from "@trpc/server";
+import { createTRPCClient, httpSubscriptionLink } from "@trpc/client";
 import superjson from "superjson";
-
+import { plateCandidateBatches } from "~/plateRules";
 import type { AppRouter } from "~/server/api/root";
 
-const getBaseUrl = () => {
-  if (typeof window !== "undefined") return ""; // browser should use relative url
-  if (process.env.VERCEL_URL) return `https://${process.env.VERCEL_URL}`; // SSR should use vercel url
-  return `http://localhost:${process.env.PORT ?? 3000}`; // dev SSR should use localhost
-};
+type Search = { prompt: string; quick: boolean } | { plates: string[] };
 
-/** A set of type-safe react-query hooks for your tRPC API. */
-export const api = createTRPCNext<AppRouter>({
-  config() {
-    return {
-      /**
-       * Links used to determine request flow from client to server.
-       *
-       * @see https://trpc.io/docs/links
-       */
-      links: [
-        loggerLink({
-          enabled: (opts) => process.env.NODE_ENV === "development" || (opts.direction === "down" && opts.result instanceof Error),
-        }),
-        splitLink({
-          condition(op) {
-            return op.type === "subscription";
-          },
-          true: httpSubscriptionLink({
-            url: `${getBaseUrl()}/api/trpc`,
-            transformer: superjson,
-          }),
-          false: httpBatchLink({
-            /**
-             * Transformer used for data de-serialization from the server.
-             *
-             * @see https://trpc.io/docs/data-transformers
-             */
-            transformer: superjson,
-            url: `${getBaseUrl()}/api/trpc`,
-          }),
-        }),
-      ],
-    };
-  },
-  /**
-   * Whether tRPC should await queries when server rendering pages.
-   *
-   * @see https://trpc.io/docs/nextjs#ssr-boolean-default-false
-   */
-  ssr: false,
-  transformer: superjson,
-});
+function* requests(input: Search) {
+  let requestId = Date.now();
+  if ("prompt" in input) {
+    yield { mode: "generate" as const, requestId, ...input };
+  } else {
+    // Leave room for the rest of the EventSource URL and request headers.
+    for (const plates of plateCandidateBatches(input.plates, 6000)) {
+      yield { mode: "manual" as const, requestId: requestId++, plates };
+    }
+  }
+}
 
-/**
- * Inference helper for inputs.
- *
- * @example type HelloInput = RouterInputs['example']['hello']
- */
-export type RouterInputs = inferRouterInputs<AppRouter>;
-
-/**
- * Inference helper for outputs.
- *
- * @example type HelloOutput = RouterOutputs['example']['hello']
- */
-export type RouterOutputs = inferRouterOutputs<AppRouter>;
+export async function* searchPlates(input: Search, signal: AbortSignal) {
+  if (signal.aborted) return;
+  // A native reconnect before the first event has no lastEventId. Repeating
+  // that GET would start another paid generation or a second set of checks.
+  class SearchEventSource extends EventSource {
+    constructor(url: string | URL, init?: EventSourceInit) {
+      super(url, init);
+      this.addEventListener("error", () => this.close(), { once: true });
+    }
+  }
+  const api = createTRPCClient<AppRouter>({
+    links: [httpSubscriptionLink({ url: "/api/trpc", transformer: superjson, EventSource: SearchEventSource })],
+  });
+  for (const request of requests(input)) {
+    if (signal.aborted) return;
+    let complete = false;
+    for await (const { data } of api.plateChecker.search.subscribe(request, { signal })) {
+      if (signal.aborted) return;
+      if (data.type === "complete") {
+        complete = true;
+        break;
+      }
+      yield data;
+      if (data.type === "check_error") return;
+    }
+    if (!complete && !signal.aborted) throw new Error("The connection closed early.");
+  }
+}

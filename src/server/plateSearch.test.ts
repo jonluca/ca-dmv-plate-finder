@@ -1,210 +1,189 @@
 import assert from "node:assert/strict";
+import { test } from "node:test";
 import { DmvHttpError } from "../plateFinder";
 import { QUICK_IDEA_COUNT } from "../plateRules";
 import { checkPlateCandidates, type PlateCheckFinder } from "./plateCheckStream";
-import { streamPlateSearch, type PlateSearchEvent } from "./plateSearch";
+import { streamPlateSearch } from "./plateSearch";
 import type { GeneratedPlateStreamEvent } from "./openai/platePromptGenerator";
 
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
+function withSession(createFinder: () => PlateCheckFinder): typeof checkPlateCandidates {
+  return (source, options) => checkPlateCandidates(source, { ...options, createFinder });
 }
 
-const watchdog = setTimeout(() => {
-  throw new Error("Plate search test hung.");
-}, 5000);
-try {
-  const allowFirst = deferred();
-  const allowRest = deferred();
-  const warmed = deferred();
+const idea = (plate: string): GeneratedPlateStreamEvent => ({ type: "plate", plate, model: "test", generatedCount: 1 });
+const finalIdeas = (...plates: string[]): GeneratedPlateStreamEvent => ({ type: "complete", plates, rejected: [], model: "test" });
+
+test("warm one session, check ideas while generating and merge final-only candidates", async () => {
+  const allowFirst = Promise.withResolvers<void>();
+  const allowRest = Promise.withResolvers<void>();
+  const warmed = Promise.withResolvers<void>();
   let sessions = 0;
   let closed = 0;
   let generatedSignal: AbortSignal | undefined;
   const checked: string[] = [];
-  const createFinder = (): PlateCheckFinder => {
-    sessions++;
-    return {
-      async initialize() {
-        warmed.resolve();
-      },
-      async getPlateStatus(plate) {
-        checked.push(plate);
-        return "AVAILABLE";
-      },
-      async close() {
-        closed++;
-      },
-    };
-  };
   const stream = streamPlateSearch(
     { prompt: "ocean" },
     {
-      check: (source, options) => checkPlateCandidates(source, { ...options, createFinder }),
-      generate: async function* ({ signal }): AsyncGenerator<GeneratedPlateStreamEvent> {
+      check: withSession(() => {
+        sessions++;
+        return {
+          async initialize() {
+            warmed.resolve();
+          },
+          async getPlateStatus(plate) {
+            checked.push(plate);
+            return "AVAILABLE";
+          },
+          async close() {
+            closed++;
+          },
+        };
+      }),
+      generate: async function* ({ signal }) {
         generatedSignal = signal;
         await allowFirst.promise;
-        yield { type: "plate", plate: "OCEAN", model: "test", generatedCount: 1 };
+        yield idea("OCEAN");
         await allowRest.promise;
-        yield { type: "complete", plates: ["OCEAN", "SURF"], rejected: [], model: "test" };
+        yield finalIdeas("OCEAN", "SURF");
       },
     },
   );
   const first = stream.next();
   await warmed.promise;
-  assert.equal(sessions, 1, "One session warms before the first idea arrives.");
+  assert.equal(sessions, 1);
   allowFirst.resolve();
-  const received: PlateSearchEvent[] = [];
-  const firstEvent = await first;
-  assert.equal(firstEvent.done, false);
-  received.push(firstEvent.value!);
-  while (!received.some((event) => event.type === "result" && event.result.status === "AVAILABLE")) {
-    const event = await stream.next();
-    assert.equal(event.done, false);
-    received.push(event.value!);
+  assert.equal((await first).value?.type, "generation");
+  for (;;) {
+    const { value: event, done } = await stream.next();
+    assert.equal(done, false);
+    assert.notEqual(event.type, "complete");
+    if (event.type === "result" && event.result.status === "AVAILABLE") break;
   }
-  assert.deepEqual(checked, ["OCEAN"], "Availability arrives while generation is still waiting to finish.");
-  assert.equal(
-    received.some((event) => event.type === "complete"),
-    false,
-  );
+  assert.deepEqual(checked, ["OCEAN"]);
   allowRest.resolve();
-  for await (const event of stream) received.push(event);
-  assert.deepEqual(checked, ["OCEAN", "SURF"], "Final candidates are checked, streamed duplicates are not rechecked.");
-  assert.equal(sessions, 1, "Later ideas reuse the existing session.");
+  assert.equal((await Array.fromAsync(stream)).at(-1)?.type, "complete");
+  assert.deepEqual(checked, ["OCEAN", "SURF"]);
+  assert.equal(sessions, 1);
   assert.equal(closed, 1);
-  assert.equal(received.at(-1)?.type, "complete");
-  assert.equal(generatedSignal?.aborted, true, "Finished searches release generation resources.");
+  assert.equal(generatedSignal?.aborted, true);
+});
 
-  // A queue of ideas can make progress while one response is slow. The
-  // first check still gets a slot before the second session starts.
-  const slowPlate = deferred();
+test("prioritize the first check over opening a second session for a backlog", async () => {
+  const slowPlate = Promise.withResolvers<void>();
   const order: string[] = [];
-  const queuedPlates = ["OCEAN", "SURF", "SEA", "SUN", "WAVE", "TIDE", "BAY", "SAND"];
-  let queuedSessions = 0;
-  let closedSessions = 0;
-  const queued = streamPlateSearch(
-    { plates: queuedPlates },
+  const plates = ["OCEAN", "SURF", "SEA", "SUN", "WAVE", "TIDE", "BAY", "SAND"];
+  let closed = 0;
+  const stream = streamPlateSearch(
+    { plates },
     {
-      check: (source, options) =>
-        checkPlateCandidates(source, {
-          ...options,
-          createFinder: () => ({
-            async initialize() {
-              order.push("init");
-              queuedSessions++;
-            },
-            async getPlateStatus(plate) {
-              order.push(plate);
-              if (plate === "OCEAN") await slowPlate.promise;
-              return "AVAILABLE";
-            },
-            async close() {
-              closedSessions++;
-            },
-          }),
-        }),
+      check: withSession(() => ({
+        async initialize() {
+          order.push("init");
+        },
+        async getPlateStatus(plate) {
+          order.push(plate);
+          if (plate === "OCEAN") await slowPlate.promise;
+          return "AVAILABLE";
+        },
+        async close() {
+          closed++;
+        },
+      })),
     },
   );
-  const finishedPlates: string[] = [];
-  for await (const event of queued) {
+  const finished: string[] = [];
+  for await (const event of stream) {
     if (event.type === "result" && event.result.status === "AVAILABLE") {
-      finishedPlates.push(event.result.plate);
+      finished.push(event.result.plate);
       slowPlate.resolve();
     }
   }
   assert.deepEqual(order.slice(0, 3), ["init", "OCEAN", "init"]);
-  assert.equal(finishedPlates[0], "SURF");
-  assert.deepEqual(finishedPlates.sort(), queuedPlates.sort());
-  assert.equal(queuedSessions, 2);
-  assert.equal(closedSessions, 2);
+  assert.equal(finished[0], "SURF");
+  assert.deepEqual(finished.sort(), plates.sort());
+  assert.equal(order.filter((action) => action === "init").length, 2);
+  assert.equal(closed, 2);
+});
 
-  const partialEvents: PlateSearchEvent[] = [];
-  for await (const event of streamPlateSearch(
-    { prompt: "partial failure" },
-    {
-      check: (source, options) => checkPlateCandidates(source, { ...options, createFinder }),
-      generate: async function* () {
-        yield { type: "plate", plate: "WAVE", model: "test", generatedCount: 1 };
-        throw new Error("Private provider details");
+test("finish earlier ideas after a generation error and redact provider details", async (t) => {
+  const log = t.mock.method(console, "error", () => {});
+  const events = await Array.fromAsync(
+    streamPlateSearch(
+      { prompt: "partial failure" },
+      {
+        check: withSession(() => ({
+          async initialize() {},
+          async getPlateStatus() {
+            return "AVAILABLE";
+          },
+          async close() {},
+        })),
+        generate: async function* () {
+          yield idea("WAVE");
+          throw new Error("Private provider details");
+        },
       },
-    },
-  ))
-    partialEvents.push(event);
-  assert(partialEvents.some((event) => event.type === "generation_error"));
-  assert(!JSON.stringify(partialEvents).includes("Private provider details"));
-  assert(partialEvents.some((event) => event.type === "result" && event.result.plate === "WAVE" && event.result.status === "AVAILABLE"));
-  assert.equal(partialEvents.at(-1)?.type, "complete");
-
-  const checkFailureEvents: PlateSearchEvent[] = [];
-  for await (const event of streamPlateSearch(
-    { plates: ["SYSTEM"] },
-    {
-      check: async function* () {
-        yield { plate: "SYSTEM", status: "AVAILABLE", timestamp: new Date() };
-        throw new Error("Availability service interrupted.");
-      },
-    },
-  ))
-    checkFailureEvents.push(event);
-  assert.deepEqual(
-    checkFailureEvents.map((event) => event.type),
-    ["result", "check_error", "complete"],
-    "A check failure must not masquerade as a result for the valid plate SYSTEM.",
+    ),
   );
-  assert.equal(checkFailureEvents[0]?.type === "result" && checkFailureEvents[0].result.plate, "SYSTEM");
-  assert.deepEqual(checkFailureEvents[1], { type: "check_error", message: "Availability checks failed." });
+  assert(events.some((event) => event.type === "generation_error"));
+  assert.equal(log.mock.callCount(), 1);
+  assert.doesNotMatch(JSON.stringify([events, log.mock.calls[0]?.arguments]), /Private provider details/);
+  assert(events.some((event) => event.type === "result" && event.result.plate === "WAVE" && event.result.status === "AVAILABLE"));
+  assert.equal(events.at(-1)?.type, "complete");
+});
 
-  const unknownCheckFailureEvents: PlateSearchEvent[] = [];
-  for await (const event of streamPlateSearch(
-    { plates: ["WAVE"] },
-    {
-      check: async function* () {
-        yield* [];
-        throw "Connection closed";
-      },
-    },
-  ))
-    unknownCheckFailureEvents.push(event);
-  assert.deepEqual(unknownCheckFailureEvents, [{ type: "check_error", message: "Availability checks failed." }, { type: "complete" }]);
+test("check failures have their own event, never a fake SYSTEM plate", async () => {
+  for (const error of [new Error("Availability service interrupted."), "Connection closed"]) {
+    const events = await Array.fromAsync(
+      streamPlateSearch(
+        { plates: ["SYSTEM"] },
+        {
+          check: async function* () {
+            if (error instanceof Error) yield { plate: "SYSTEM", status: "AVAILABLE", timestamp: new Date() };
+            throw error;
+          },
+        },
+      ),
+    );
+    if (error instanceof Error) {
+      const first = events.shift();
+      assert.equal(first?.type === "result" && first.result.plate, "SYSTEM");
+    }
+    assert.deepEqual(events, [{ type: "check_error", message: "Availability checks failed." }, { type: "complete" }]);
+  }
+});
 
-  for (const statusCode of [403, 429]) {
-    const allowIdeas = deferred();
+for (const status of [403, 429]) {
+  test(`keep generating after DMV HTTP ${status}, without retries`, async () => {
+    const allowIdeas = Promise.withResolvers<void>();
     let attempts = 0;
     let generations = 0;
-    const blocked = streamPlateSearch(
+    const stream = streamPlateSearch(
       { prompt: "coast", quick: true },
       {
-        check: (source, options) =>
-          checkPlateCandidates(source, {
-            ...options,
-            createFinder: () => ({
-              async initialize() {
-                attempts++;
-                throw new DmvHttpError(statusCode, "start");
-              },
-              async getPlateStatus() {
-                assert.fail("No checks after a refusal.");
-              },
-              async close() {},
-            }),
-          }),
+        check: withSession(() => ({
+          async initialize() {
+            attempts++;
+            throw new DmvHttpError(status, "start");
+          },
+          async getPlateStatus() {
+            assert.fail("No checks after a refusal.");
+          },
+          async close() {},
+        })),
         generate: async function* ({ quick, signal }) {
           generations++;
           assert.equal(quick, true);
           await allowIdeas.promise;
           signal!.throwIfAborted();
-          yield { type: "plate", plate: "SAND", model: "test", generatedCount: 1 };
-          yield { type: "complete", plates: ["SAND", "SUN"], rejected: [], model: "test" };
+          yield idea("SAND");
+          yield finalIdeas("SAND", "SUN");
         },
       },
     );
-    assert.equal((await blocked.next()).value?.type, "checks_unavailable");
+    assert.equal((await stream.next()).value?.type, "checks_unavailable");
     allowIdeas.resolve();
-    const events: PlateSearchEvent[] = [];
-    for await (const event of blocked) events.push(event);
+    const events = await Array.fromAsync(stream);
     assert.deepEqual(
       events.map((event) => (event.type === "generation" ? event.event.type : event.type)),
       ["plate", "complete", "complete"],
@@ -212,73 +191,64 @@ try {
     assert.equal(events[0]?.type === "generation" && events[0].event.targetCount, QUICK_IDEA_COUNT);
     assert.equal(attempts, 1);
     assert.equal(generations, 1);
-  }
+  });
+}
 
-  const blockedGenerationStarted = deferred();
-  let blockedGenerationAborted = false;
-  const blockedSearch = streamPlateSearch(
-    { prompt: "blocked DMV" },
-    {
-      generate: async function* ({ signal }) {
-        blockedGenerationStarted.resolve();
-        await new Promise<void>((resolve) =>
-          signal!.addEventListener(
-            "abort",
-            () => {
-              blockedGenerationAborted = true;
-              resolve();
-            },
-            { once: true },
-          ),
-        );
-        yield* [];
+for (const reason of ["cancel", "check failure"]) {
+  test(`${reason} interrupts pending generation and closes the session`, async () => {
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    let aborted = false;
+    let closed = 0;
+    const stream = streamPlateSearch(
+      { prompt: "coast" },
+      {
+        signal: controller.signal,
+        generate: async function* ({ signal }) {
+          started.resolve();
+          await new Promise<void>((resolve) =>
+            signal!.addEventListener(
+              "abort",
+              () => {
+                aborted = true;
+                resolve();
+              },
+              { once: true },
+            ),
+          );
+          yield* [];
+        },
+        check:
+          reason === "cancel"
+            ? withSession(() => ({
+                async initialize() {},
+                async getPlateStatus() {
+                  assert.fail();
+                },
+                async close() {
+                  closed++;
+                },
+              }))
+            : async function* (source) {
+                void source[Symbol.asyncIterator]().next();
+                await started.promise;
+                yield* [];
+                throw new Error("DMV blocked availability checks (HTTP 403).");
+              },
       },
-      check: async function* (source) {
-        // Simulate a warm session failing while generation awaits its first idea.
-        const iterator = source[Symbol.asyncIterator]();
-        void iterator.next();
-        await blockedGenerationStarted.promise;
-        yield* [];
-        throw new Error("DMV blocked availability checks (HTTP 403).");
-      },
-    },
-  );
-  const blockedEvent = await blockedSearch.next();
-  assert.equal(blockedEvent.value?.type, "check_error");
-  assert.equal(blockedGenerationAborted, true, "A check failure must abort paid generation before the error is consumed.");
-  assert.equal((await blockedSearch.next()).value?.type, "complete");
-  assert.equal((await blockedSearch.next()).done, true);
-
-  const abortController = new AbortController();
-  const generationStarted = deferred();
-  let generationAborted = false;
-  const cancelled = streamPlateSearch(
-    { prompt: "cancel" },
-    {
-      signal: abortController.signal,
-      check: (source, options) => checkPlateCandidates(source, { ...options, createFinder }),
-      generate: async function* ({ signal }) {
-        generationStarted.resolve();
-        await new Promise<void>((resolve) =>
-          signal!.addEventListener(
-            "abort",
-            () => {
-              generationAborted = true;
-              resolve();
-            },
-            { once: true },
-          ),
-        );
-        yield* [];
-      },
-    },
-  );
-  const waiting = cancelled.next();
-  await generationStarted.promise;
-  abortController.abort();
-  assert.equal((await waiting).done, true);
-  assert.equal(generationAborted, true);
-  assert.equal(closed, sessions, "All sessions close on cancellation.");
-} finally {
-  clearTimeout(watchdog);
+    );
+    const first = stream.next();
+    await started.promise;
+    if (reason === "cancel") {
+      controller.abort();
+      assert.equal((await first).done, true);
+      assert.equal(closed, 1);
+    } else {
+      assert.equal((await first).value?.type, "check_error");
+      assert.equal(aborted, true, "Cancel paid generation before reporting an unexpected error.");
+      assert.equal((await stream.next()).value?.type, "complete");
+      assert.equal((await stream.next()).done, true);
+    }
+    assert.equal(aborted, true);
+  });
 }

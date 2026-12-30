@@ -1,5 +1,6 @@
 import { DmvHttpError } from "../plateFinder";
 import { QUICK_IDEA_COUNT } from "../plateRules";
+import { eventQueue } from "./eventQueue";
 import { checkPlateCandidates, type PlateCheckEvent } from "./plateCheckStream";
 import {
   generationErrorMessage,
@@ -33,101 +34,80 @@ export async function* streamPlateSearch(
   input: PlateSearchInput,
   { signal, generate = generatePlateCandidatesFromPromptStream, check = checkPlateCandidates }: PlateSearchOptions = {},
 ): AsyncGenerator<PlateSearchEvent> {
+  if (signal?.aborted) return;
   const controller = new AbortController();
-  const generationController = new AbortController();
-  const events: PlateSearchEvent[] = [];
-  let wake: (() => void) | undefined;
-  let finished = false;
-  const notify = () => {
-    wake?.();
-    wake = undefined;
-  };
-  const emit = (event: PlateSearchEvent) => {
-    if (!controller.signal.aborted) {
-      events.push(event);
-      notify();
-    }
-  };
-  const abort = () => {
-    controller.abort();
-    generationController.abort();
-    notify();
-  };
-  signal?.addEventListener("abort", abort, { once: true });
-  if (signal?.aborted) abort();
+  const events = eventQueue<PlateSearchEvent>();
+  const candidates = eventQueue<string>();
 
-  async function* candidates(): AsyncGenerator<string> {
-    if (!input.prompt) {
-      yield* input.plates ?? [];
-      return;
-    }
+  function abort() {
+    controller.abort();
+    candidates.close();
+    events.close();
+  }
+  signal?.addEventListener("abort", abort, { once: true });
+
+  async function produce() {
     try {
-      for await (const event of generate({ prompt: input.prompt, quick: input.quick, signal: generationController.signal })) {
-        emit({ type: "generation", event: input.quick && event.type !== "complete" ? { ...event, targetCount: QUICK_IDEA_COUNT } : event });
-        if (event.type === "plate") yield event.plate;
-        // Include final candidates missing from deltas; the checker deduplicates.
-        if (event.type === "complete") yield* event.plates;
+      if (!input.prompt) {
+        for (const plate of input.plates ?? []) candidates.push(plate);
+        return;
+      }
+      for await (const event of generate({ prompt: input.prompt, quick: input.quick, signal: controller.signal })) {
+        if (controller.signal.aborted) break;
+        events.push({
+          type: "generation",
+          event: input.quick && event.type !== "complete" ? { ...event, targetCount: QUICK_IDEA_COUNT } : event,
+        });
+        if (event.type === "plate") candidates.push(event.plate);
+        // The final list can include ideas missing from the deltas.
+        if (event.type === "complete") {
+          for (const plate of event.plates) candidates.push(plate);
+        }
       }
     } catch (error) {
-      if (!generationController.signal.aborted) {
-        emit({ type: "generation_error", message: generationErrorMessage(error) });
-      }
-      // Still finish checks for candidates generated before the failure.
+      if (!controller.signal.aborted) events.push({ type: "generation_error", message: generationErrorMessage(error) });
+    } finally {
+      // Finish checking ideas already received, even if generation failed.
+      candidates.close();
     }
   }
 
-  const run = (async () => {
-    // The search owns the iterator. A DMV refusal closes the checker, but the
-    // same generation request can keep yielding ideas without further DMV calls.
-    const source = candidates();
-    const checkInput = { [Symbol.asyncIterator]: () => ({ next: () => source.next() }) };
+  async function checkIdeas() {
     try {
-      for await (const result of check(checkInput, {
+      for await (const result of check(candidates, {
         signal: controller.signal,
         warmup: Boolean(input.prompt),
-        // A second session can overlap slow replies without increasing the
-        // shared DMV request rate. Its two setup requests cost slots too.
         concurrency: 2,
         minQueuedForExtraSession: 6,
       })) {
-        emit({ type: "result", result });
+        events.push({ type: "result", result });
       }
     } catch (error) {
-      if (input.prompt && error instanceof DmvHttpError && (error.statusCode === 403 || error.statusCode === 429)) {
-        emit({ type: "checks_unavailable", message: error.message });
-        // Async generators serialize next() calls, including any outstanding
-        // read from warmup. candidates() emits each generation event itself.
-        while (!controller.signal.aborted) {
-          if ((await source.next()).done) break;
-        }
+      if (controller.signal.aborted) return;
+      if (input.prompt && error instanceof DmvHttpError && error.blocksChecks) {
+        // Keep generating without opening replacement sessions.
+        events.push({ type: "checks_unavailable", message: error.message });
       } else {
-        generationController.abort();
-        emit({ type: "check_error", message: error instanceof DmvHttpError ? error.message : "Availability checks failed." });
+        controller.abort();
+        events.push({ type: "check_error", message: error instanceof DmvHttpError ? error.message : "Availability checks failed." });
+        events.close();
       }
     } finally {
-      generationController.abort();
-      void source.return(undefined).catch(() => undefined);
-      emit({ type: "complete" });
-      finished = true;
-      notify();
+      candidates.close();
     }
-  })();
+  }
 
+  const checks = checkIdeas();
+  void Promise.all([checks, produce()]).then(events.close);
   try {
-    while (!controller.signal.aborted) {
-      if (events.length > 0) {
-        yield events.shift()!;
-      } else if (finished) {
-        break;
-      } else {
-        await new Promise<void>((resolve) => {
-          wake = resolve;
-        });
-      }
+    for await (const event of events) {
+      if (signal?.aborted) return;
+      yield event;
     }
+    if (!signal?.aborted) yield { type: "complete" };
   } finally {
-    abort();
     signal?.removeEventListener("abort", abort);
-    await run;
+    abort();
+    await checks;
   }
 }

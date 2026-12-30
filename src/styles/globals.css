@@ -1,17 +1,25 @@
-@import "tailwindcss";
 @import "@fontsource-variable/dm-sans/wght.css";
 
-@theme {
-  --font-sans: "DM Sans Variable", sans-serif;
+*,
+::before,
+::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border: 0;
 }
 
 :root {
+  --font-sans: "DM Sans Variable", sans-serif;
+  --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
   --paper: #faf9f5;
   --ink: #232320;
   --muted: #696861;
   --line: #dfded7;
   --gold: #ffbf30;
   --green: #167048;
+  font: 1em/1.5 var(--font-sans);
+  -webkit-text-size-adjust: 100%;
 }
 
 body {
@@ -21,6 +29,30 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  opacity: 1;
+}
+img,
+svg {
+  display: block;
+}
+h1 img {
+  height: auto;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 ::selection {
   background: #ffe29b;
   color: var(--ink);
@@ -59,10 +91,15 @@ button:focus-visible,
   min-height: 100svh;
   font-size: 15px;
 }
-header {
+header,
+.composer-actions,
+.results-heading,
+.preview-detail {
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+header {
   margin: 0 auto;
   width: min(100% - 112px, 1280px);
   height: 96px;
@@ -121,9 +158,6 @@ main {
   width: min(56%, 40svh);
   min-width: 284px;
 }
-.workbench {
-  width: 100%;
-}
 .modes {
   display: flex;
   justify-content: center;
@@ -179,16 +213,15 @@ textarea {
   outline: none;
   color: var(--ink);
   font-size: 18px;
-  line-height: 1.5;
   letter-spacing: -0.02em;
 }
 textarea[spellcheck="false"] {
-  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-family: var(--mono);
   font-size: 16px;
   letter-spacing: 0.03em;
 }
-textarea::placeholder,
-input::placeholder {
+::placeholder {
+  opacity: 1;
   font-family: var(--font-sans);
   color: #72726e;
   letter-spacing: -0.012em;
@@ -206,13 +239,6 @@ textarea:disabled {
 }
 .clear-editor:hover {
   color: var(--ink);
-}
-.composer-actions,
-.results-heading,
-.preview-detail {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
 }
 .composer-actions {
   min-height: 46px;
@@ -343,7 +369,6 @@ dialog p {
   color: var(--muted);
 }
 dialog ul {
-  list-style: disc;
   padding-left: 16px;
   margin: 20px 0;
 }
@@ -404,19 +429,15 @@ dialog li {
   gap: 8px;
   font-weight: 560;
 }
-.activity svg,
-.status[data-status="CHECKING"] svg {
-  animation: spin 1s linear infinite;
+@media (prefers-reduced-motion: no-preference) {
+  .activity svg,
+  .status[data-status="CHECKING"] svg {
+    animation: spin 1s linear infinite;
+  }
 }
 @keyframes spin {
   to {
     transform: rotate(1turn);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .activity svg,
-  .status[data-status="CHECKING"] svg {
-    animation: none;
   }
 }
 .notice {
@@ -498,6 +519,7 @@ dialog li {
   border-color: var(--green);
 }
 table {
+  border-collapse: collapse;
   width: 100%;
   table-layout: fixed;
   text-align: left;
@@ -559,7 +581,7 @@ time {
   overflow-wrap: anywhere;
 }
 .small-plate {
-  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-family: var(--mono);
   white-space: pre;
   width: 112px;
   color: #ffca4f;
@@ -617,12 +639,10 @@ time {
     height: 80px;
   }
   .scene {
-    margin-top: 8px;
-    margin-bottom: 10px;
+    margin-block: 8px 10px;
   }
   footer {
-    padding-top: 22px;
-    padding-bottom: 14px;
+    padding-block: 22px 14px;
   }
 }
 @media (max-width: 880px) {
@@ -703,15 +723,14 @@ time {
   .speed {
     gap: 5px;
   }
-  .speed-detail {
+  .speed-detail,
+  .starters > span,
+  .preview-button svg {
     display: none;
   }
   .starters {
     gap: 7px;
     margin-top: 15px;
-  }
-  .starters > span {
-    display: none;
   }
   .starters button {
     gap: 5px;
@@ -792,10 +811,6 @@ time {
   .result-note {
     font-size: 12px;
   }
-  .preview-button svg {
-    display: none;
-  }
-  .small-plate,
   .invalid-plate {
     font-size: 14px;
   }
@@ -820,6 +835,7 @@ time {
     width: 28px;
   }
   .help-button svg,
+  .starters button svg,
   .primary svg,
   .speed svg:first-child {
     display: none;
@@ -838,9 +854,6 @@ time {
   }
   footer {
     padding-top: 20px;
-  }
-  .starters button svg {
-    display: none;
   }
   .small-plate {
     width: 84px;

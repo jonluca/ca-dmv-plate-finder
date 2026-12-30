@@ -9,33 +9,19 @@ import {
   MAX_PERSONALIZED_PLATE_LENGTH,
   MIN_PERSONALIZED_PLATE_LENGTH,
   QUICK_IDEA_COUNT,
-  normalizePlateCandidate,
+  MAX_PLATE_INPUT_LENGTH,
   validatePlateCandidate,
 } from "~/plateRules";
 
 export const DEFAULT_OPENAI_MODEL = "gpt-5.4-nano";
-const MIN_GENERATED_PLATES = 1;
-const OPENAI_MAX_OUTPUT_TOKENS = 10000;
 
 const GeneratedPlateResponseSchema = z.object({
-  plates: z.array(z.string().min(1).max(32)).min(MIN_GENERATED_PLATES),
+  plates: z.array(z.string().min(1).max(MAX_PLATE_INPUT_LENGTH)).min(1),
 });
-
-type GeneratedPlateResponse = z.infer<typeof GeneratedPlateResponseSchema>;
-
-interface ResponseContentItem {
-  type?: string;
-  text?: string;
-}
-
-interface ResponseOutputItem {
-  type?: string;
-  content?: ResponseContentItem[];
-}
 
 interface OpenAIResponsePayload {
   output_text?: string | null;
-  output?: ResponseOutputItem[];
+  output?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
 }
 
 export interface OpenAIPlateResponsePayload extends OpenAIResponsePayload {
@@ -96,77 +82,43 @@ export type GeneratedPlateProgressStage =
   | "incomplete"
   | "error";
 
-export type GeneratedPlateStreamEvent =
+export type GeneratedPlateStreamEvent = { model: string; targetCount?: number } & (
   | {
       type: "progress";
       stage: GeneratedPlateProgressStage;
       message: string;
       apiEvent: ResponseStreamEvent["type"];
-      model: string;
       generatedCount: number;
-      targetCount?: number;
       sequenceNumber?: number;
       responseId?: string;
       responseStatus?: string;
     }
-  | {
-      type: "plate";
-      plate: string;
-      model: string;
-      generatedCount: number;
-      targetCount?: number;
-    }
-  | {
-      type: "complete";
-      plates: string[];
-      rejected: GeneratedPlateResult["rejected"];
-      model: string;
-      targetCount?: number;
-    };
+  | { type: "plate"; plate: string; generatedCount: number }
+  | ({ type: "complete" } & GeneratedPlateResult)
+);
 
 export function extractResponseOutputText(payload: OpenAIResponsePayload): string {
-  if (typeof payload.output_text === "string") {
-    return payload.output_text.trim();
-  }
+  const text = payload.output_text?.trim();
+  if (text) return text;
 
-  const textParts: string[] = [];
-  for (const outputItem of payload.output ?? []) {
-    for (const contentItem of outputItem.content ?? []) {
-      if (contentItem.type === "output_text" && typeof contentItem.text === "string") {
-        textParts.push(contentItem.text);
-      }
+  const parts: string[] = [];
+  for (const item of payload.output ?? []) {
+    for (const content of item.content ?? []) {
+      if (content.type === "output_text" && content.text) parts.push(content.text);
     }
   }
-
-  return textParts.join("\n").trim();
+  return parts.join("\n").trim();
 }
 
 export function normalizeGeneratedPlates(rawPlates: string[]) {
-  const seen = new Set<string>();
-  const plates: string[] = [];
+  const plates = new Set<string>();
   const rejected: GeneratedPlateResult["rejected"] = [];
-
-  for (const rawPlate of rawPlates) {
-    const normalizedPlate = normalizePlateCandidate(rawPlate);
-    const validation = validatePlateCandidate(normalizedPlate);
-
-    if (!validation.valid) {
-      rejected.push({
-        plate: validation.plate || normalizedPlate,
-        errors: validation.errors,
-      });
-      continue;
-    }
-
-    if (seen.has(validation.plate)) {
-      continue;
-    }
-
-    seen.add(validation.plate);
-    plates.push(validation.plate);
+  for (const raw of rawPlates) {
+    const { valid, plate, errors } = validatePlateCandidate(raw);
+    if (valid) plates.add(plate);
+    else rejected.push({ plate, errors });
   }
-
-  return { plates, rejected };
+  return { plates: [...plates], rejected };
 }
 
 function createPlateCandidateExtractor() {
@@ -221,10 +173,21 @@ export function extractPlateCandidatesFromPartialJson(outputText: string): strin
   return createPlateCandidateExtractor()(outputText);
 }
 
-function buildPlateResponseSchema(quick: boolean) {
+// Building the JSON schema on every call is unnecessary. The two formats are
+// independent of the prompt, credentials and model.
+function generationSettings(quick: boolean) {
   const plates = z.array(z.string().min(MIN_PERSONALIZED_PLATE_LENGTH).max(MAX_PERSONALIZED_PLATE_LENGTH));
-  return z.object({ plates: quick ? plates.length(QUICK_IDEA_COUNT) : plates.min(MIN_GENERATED_PLATES) });
+  const schema = z.object({ plates: quick ? plates.length(QUICK_IDEA_COUNT) : plates.min(1) });
+  return {
+    instructions: buildInstructions(quick),
+    max_output_tokens: quick ? 512 : 10_000,
+    text: { format: zodTextFormat(schema, "license_plate_candidates") },
+    store: false,
+  };
 }
+
+const quickSettings = generationSettings(true);
+const exploreSettings = generationSettings(false);
 
 function buildInstructions(quick: boolean): string {
   return [
@@ -249,30 +212,23 @@ function buildInstructions(quick: boolean): string {
 }
 
 function getReasoningEffort(model: string): ReasoningEffort | undefined {
-  const normalizedModel = model.toLowerCase();
-
-  if (/^gpt-5\.[1-9]/.test(normalizedModel) && !normalizedModel.includes("-pro")) {
-    return "none";
+  if (model.startsWith("gpt-5")) {
+    if (model.includes("-pro")) return "high";
+    return /^gpt-5\.[1-9]/.test(model) ? "none" : "minimal";
   }
-
-  if (normalizedModel.startsWith("gpt-5") && normalizedModel.includes("-pro")) {
-    return "high";
-  }
-
-  if (normalizedModel.startsWith("gpt-5")) {
-    return "minimal";
-  }
-
-  if (/^o\d/.test(normalizedModel)) {
-    return "low";
-  }
-
-  return undefined;
+  return /^o\d/.test(model) ? "low" : undefined;
 }
 
 // Use the deployment's short-lived identity on Vercel. Explicit keys supplied
 // by callers (including tests) are always for the direct OpenAI endpoint.
-async function generationClient(apiKey: string | undefined, model: string) {
+async function prepareGeneration({
+  prompt,
+  apiKey,
+  signal,
+  quick = false,
+  model = process.env.OPENAI_MODEL ?? DEFAULT_OPENAI_MODEL,
+}: GeneratePlateCandidatesOptions) {
+  signal?.throwIfAborted();
   // Deployed functions receive a fresh identity through the request context.
   // VERCEL_OIDC_TOKEN is for local development and build steps.
   const gatewayToken =
@@ -283,16 +239,10 @@ async function generationClient(apiKey: string | undefined, model: string) {
   if (!key) throw new Error("Set OPENAI_API_KEY or use Vercel AI Gateway to generate plate candidates.");
   const baseURL = gatewayToken ? "https://ai-gateway.vercel.sh/v1" : "https://api.openai.com/v1";
   const modelName = model.replace(/^openai\//, "");
-  return {
+  const effort = getReasoningEffort(modelName.toLowerCase());
+  const body = {
+    ...(quick ? quickSettings : exploreSettings),
     model: gatewayToken ? `openai/${modelName}` : modelName,
-    client: new OpenAI({ apiKey: key, baseURL, maxRetries: 0, timeout: 45_000 }),
-  };
-}
-
-function buildPlateGenerationRequest(prompt: string, model: string, quick: boolean) {
-  const effort = getReasoningEffort(model.replace(/^openai\//, ""));
-  return {
-    model,
     input: [
       quick
         ? `Generate ${QUICK_IDEA_COUNT} unique plate candidates.`
@@ -300,14 +250,9 @@ function buildPlateGenerationRequest(prompt: string, model: string, quick: boole
       "User theme:",
       prompt,
     ].join("\n"),
-    instructions: buildInstructions(quick),
-    max_output_tokens: quick ? 512 : OPENAI_MAX_OUTPUT_TOKENS,
-    store: false,
-    ...(effort ? { reasoning: { effort } } : {}),
-    text: {
-      format: zodTextFormat(buildPlateResponseSchema(quick), "license_plate_candidates"),
-    },
+    ...(effort && { reasoning: { effort } }),
   } satisfies ResponseCreateParamsNonStreaming;
+  return { model, body, client: new OpenAI({ apiKey: key, baseURL, maxRetries: 0, timeout: 45_000 }) };
 }
 
 // Upstream exceptions can contain credentials or fragments of the request.
@@ -316,7 +261,7 @@ export function generationErrorMessage(error: unknown): string {
   return "We couldn't generate ideas right now. Please try again or check a manual list.";
 }
 
-function parsePlateResponse(response: OpenAIPlateResponsePayload): GeneratedPlateResponse {
+function parsePlateResponse(response: OpenAIPlateResponsePayload, model: string): GeneratedPlateResult {
   if (response.status === "incomplete") {
     const reason = response.incomplete_details?.reason ?? "unknown reason";
     throw new Error(`OpenAI plate generation did not complete: ${reason}.`);
@@ -330,34 +275,34 @@ function parsePlateResponse(response: OpenAIPlateResponsePayload): GeneratedPlat
     throw new Error(`OpenAI plate generation did not complete: ${response.status}.`);
   }
 
-  if (response.output_parsed) {
-    return GeneratedPlateResponseSchema.parse(response.output_parsed);
-  }
-
-  const outputText = extractResponseOutputText(response);
-  if (!outputText) {
-    throw new Error("OpenAI returned an empty plate generation response.");
-  }
-
-  return GeneratedPlateResponseSchema.parse(JSON.parse(outputText));
+  const output = response.output_parsed ?? extractResponseOutputText(response);
+  if (!output) throw new Error("OpenAI returned an empty plate generation response.");
+  const { plates } = GeneratedPlateResponseSchema.parse(typeof output === "string" ? JSON.parse(output) : output);
+  const result = normalizeGeneratedPlates(plates);
+  if (!result.plates.length) throw new Error("OpenAI did not return any valid California plate candidates.");
+  return { ...result, model };
 }
 
-function createProgressEvent({
-  event,
-  generatedCount,
-  message,
-  model,
-  stage,
-}: {
-  event: ResponseStreamEvent;
-  generatedCount: number;
-  message: string;
-  model: string;
-  stage: GeneratedPlateProgressStage;
-}): GeneratedPlateStreamEvent {
-  const eventWithSequence = event as { sequence_number?: unknown };
-  const eventWithResponse = event as { response?: { id?: unknown; status?: unknown } };
+const contentStarted = ["content_started", "Building your idea list."] as const;
+const progress: Partial<Record<ResponseStreamEvent["type"], readonly [GeneratedPlateProgressStage, string]>> = {
+  "response.queued": ["queued", "Your idea request is in line."],
+  "response.created": ["created", "Starting your plate ideas."],
+  "response.in_progress": ["in_progress", "Finding plate ideas that match your theme."],
+  "response.output_item.added": contentStarted,
+  "response.content_part.added": contentStarted,
+  "response.output_text.delta": ["streaming_output", "Plate ideas are coming in."],
+  "response.output_text.done": ["output_done", "Finishing the idea list while availability checks continue."],
+  "response.completed": ["completed", "All ideas are ready. Availability checks are continuing."],
+  "response.incomplete": ["incomplete", "Idea generation stopped before finishing."],
+  "response.failed": ["failed", "Idea generation failed."],
+  error: ["error", "Something went wrong while generating ideas."],
+};
 
+function progressEvent(event: ResponseStreamEvent, model: string, generatedCount: number): GeneratedPlateStreamEvent | undefined {
+  const update = progress[event.type];
+  if (!update) return;
+  const [stage, message] = update;
+  const response = "response" in event ? event.response : undefined;
   return {
     type: "progress",
     stage,
@@ -365,212 +310,81 @@ function createProgressEvent({
     apiEvent: event.type,
     model,
     generatedCount,
-    ...(typeof eventWithSequence.sequence_number === "number" ? { sequenceNumber: eventWithSequence.sequence_number } : {}),
-    ...(typeof eventWithResponse.response?.id === "string" ? { responseId: eventWithResponse.response.id } : {}),
-    ...(typeof eventWithResponse.response?.status === "string" ? { responseStatus: eventWithResponse.response.status } : {}),
+    ...(typeof event.sequence_number === "number" && { sequenceNumber: event.sequence_number }),
+    ...(response?.id && { responseId: response.id }),
+    ...(response?.status && { responseStatus: response.status }),
   };
 }
 
-function mapOpenAIProgressEvent(event: ResponseStreamEvent, model: string, generatedCount: number): GeneratedPlateStreamEvent | null {
-  switch (event.type) {
-    case "response.queued":
-      return createProgressEvent({
-        event,
-        generatedCount,
-        message: "Your idea request is in line.",
-        model,
-        stage: "queued",
-      });
-    case "response.created":
-      return createProgressEvent({
-        event,
-        generatedCount,
-        message: "Starting your plate ideas.",
-        model,
-        stage: "created",
-      });
-    case "response.in_progress":
-      return createProgressEvent({
-        event,
-        generatedCount,
-        message: "Finding plate ideas that match your theme.",
-        model,
-        stage: "in_progress",
-      });
-    case "response.output_item.added":
-    case "response.content_part.added":
-      return createProgressEvent({
-        event,
-        generatedCount,
-        message: "Building your idea list.",
-        model,
-        stage: "content_started",
-      });
-    case "response.output_text.done":
-      return createProgressEvent({
-        event,
-        generatedCount,
-        message: "Finishing the idea list while availability checks continue.",
-        model,
-        stage: "output_done",
-      });
-    case "response.completed":
-      return createProgressEvent({
-        event,
-        generatedCount,
-        message: "All ideas are ready. Availability checks are continuing.",
-        model,
-        stage: "completed",
-      });
-    case "response.incomplete":
-      return createProgressEvent({
-        event,
-        generatedCount,
-        message: "Idea generation stopped before finishing.",
-        model,
-        stage: "incomplete",
-      });
-    case "response.failed":
-      return createProgressEvent({
-        event,
-        generatedCount,
-        message: "Idea generation failed.",
-        model,
-        stage: "failed",
-      });
-    case "error":
-      return createProgressEvent({
-        event,
-        generatedCount,
-        message: "Something went wrong while generating ideas.",
-        model,
-        stage: "error",
-      });
-    default:
-      return null;
-  }
+export async function generatePlateCandidatesFromPrompt(options: GeneratePlateCandidatesOptions): Promise<GeneratedPlateResult> {
+  const { signal, responseParser } = options;
+  const { model, client, body } = await prepareGeneration(options);
+  signal?.throwIfAborted();
+  const response = responseParser ? await responseParser(body, { signal }) : await client.responses.parse(body, { signal });
+  signal?.throwIfAborted();
+  return parsePlateResponse(response, model);
 }
 
-export async function generatePlateCandidatesFromPrompt({
-  prompt,
-  apiKey,
-  quick = false,
-  model = process.env.OPENAI_MODEL ?? DEFAULT_OPENAI_MODEL,
-  signal,
-  responseParser,
-}: GeneratePlateCandidatesOptions): Promise<GeneratedPlateResult> {
+export async function* generatePlateCandidatesFromPromptStream(
+  options: GeneratePlateCandidatesStreamOptions,
+): AsyncGenerator<GeneratedPlateStreamEvent> {
+  const { signal, responseStreamer } = options;
+  const { model, client, body } = await prepareGeneration(options);
   signal?.throwIfAborted();
-  const provider = await generationClient(apiKey, model);
-  signal?.throwIfAborted();
-  const requestBody = buildPlateGenerationRequest(prompt, provider.model, quick);
-  const response = responseParser
-    ? await responseParser(requestBody, { signal })
-    : await provider.client.responses.parse(requestBody, { signal });
-  signal?.throwIfAborted();
-  const parsedOutput = parsePlateResponse(response);
-  const { plates, rejected } = normalizeGeneratedPlates(parsedOutput.plates);
-
-  if (plates.length === 0) {
-    throw new Error("OpenAI did not return any valid California plate candidates.");
-  }
-
-  return {
-    plates,
-    rejected,
-    model,
-  };
-}
-
-export async function* generatePlateCandidatesFromPromptStream({
-  prompt,
-  apiKey,
-  quick = false,
-  model = process.env.OPENAI_MODEL ?? DEFAULT_OPENAI_MODEL,
-  signal,
-  responseStreamer,
-}: GeneratePlateCandidatesStreamOptions): AsyncGenerator<GeneratedPlateStreamEvent> {
-  signal?.throwIfAborted();
-  const provider = await generationClient(apiKey, model);
-  signal?.throwIfAborted();
-  const requestBody = buildPlateGenerationRequest(prompt, provider.model, quick);
-  // Read deltas directly. Gateways can omit intermediate content-part events
-  // that the SDK snapshot accumulator needs, even with a valid final response.
+  // Gateways can omit intermediate content-part events required by the SDK
+  // snapshot accumulator. Consume raw deltas and the terminal payload instead.
   const stream = responseStreamer
-    ? responseStreamer(requestBody, { signal })
-    : await provider.client.responses.create({ ...requestBody, stream: true }, { signal });
-  let finalResponse: OpenAIPlateResponsePayload | undefined;
-  const abortStream = () => stream.controller.abort();
-  signal?.addEventListener("abort", abortStream, { once: true });
-  const streamedPlates = new Set<string>();
+    ? responseStreamer(body, { signal })
+    : await client.responses.create({ ...body, stream: true }, { signal });
   const extractCandidates = createPlateCandidateExtractor();
-  let hasStartedTextOutput = false;
-  let completed = false;
+  const streamed = new Set<string>();
+  let finalResponse: OpenAIPlateResponsePayload | undefined;
+  let started = false;
+  let finished = false;
 
+  function abortStream() {
+    if (finished) return;
+    finished = true;
+    stream.controller.abort();
+  }
+  signal?.addEventListener("abort", abortStream, { once: true });
   try {
     signal?.throwIfAborted();
     for await (const event of stream) {
       signal?.throwIfAborted();
-      if (event.type === "response.completed" || event.type === "response.incomplete" || event.type === "response.failed") {
-        finalResponse = event.response;
+      if (event.type !== "response.output_text.delta" || !started) {
+        const update = progressEvent(event, model, streamed.size);
+        if (update) yield update;
       }
-      if (event.type !== "response.output_text.delta") {
-        const progressEvent = mapOpenAIProgressEvent(event, model, streamedPlates.size);
-        if (progressEvent) {
-          yield progressEvent;
-        }
-        continue;
-      }
-
-      if (!hasStartedTextOutput) {
-        hasStartedTextOutput = true;
-        yield createProgressEvent({
-          event,
-          generatedCount: streamedPlates.size,
-          message: "Plate ideas are coming in.",
-          model,
-          stage: "streaming_output",
-        });
-      }
-
-      const { plates } = normalizeGeneratedPlates(extractCandidates(event.delta));
-
-      for (const plate of plates) {
-        signal?.throwIfAborted();
-        if (streamedPlates.has(plate)) {
-          continue;
-        }
-
-        streamedPlates.add(plate);
-        yield {
-          type: "plate",
-          plate,
-          model,
-          generatedCount: streamedPlates.size,
-        };
+      switch (event.type) {
+        case "response.output_text.delta":
+          started = true;
+          for (const raw of extractCandidates(event.delta)) {
+            signal?.throwIfAborted();
+            const { plate, valid } = validatePlateCandidate(raw);
+            if (!valid || streamed.has(plate)) continue;
+            streamed.add(plate);
+            yield { type: "plate", plate, model, generatedCount: streamed.size };
+          }
+          break;
+        case "response.completed":
+          finalResponse = event.response;
+          break;
+        case "response.incomplete":
+        case "response.failed":
+          throw new Error(`OpenAI plate generation did not complete: ${event.response.incomplete_details?.reason ?? event.type}.`);
+        case "error":
+          throw new Error("OpenAI plate generation failed.");
       }
     }
 
     signal?.throwIfAborted();
     if (!finalResponse) throw new Error("Plate generation was interrupted.");
-    const parsedOutput = parsePlateResponse(finalResponse);
-    signal?.throwIfAborted();
-    const { plates, rejected } = normalizeGeneratedPlates(parsedOutput.plates);
-
-    if (plates.length === 0) {
-      throw new Error("OpenAI did not return any valid California plate candidates.");
-    }
-
-    completed = true;
-    yield {
-      type: "complete",
-      plates,
-      rejected,
-      model,
-    };
+    const result = parsePlateResponse(finalResponse, model);
+    finished = true;
+    yield { type: "complete", ...result };
   } finally {
     signal?.removeEventListener("abort", abortStream);
-    if (!completed) {
-      abortStream();
-    }
+    abortStream();
   }
 }

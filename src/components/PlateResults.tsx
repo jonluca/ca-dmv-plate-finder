@@ -13,13 +13,9 @@ import {
   X,
 } from "lucide-react";
 import { memo, useCallback, useRef, useState } from "react";
-import type { PlateResultSortDirection, PlateResultSortField, PlateResultStatus, SortablePlateResult } from "~/plateResultSorting";
-import { formatPlateForDisplay } from "~/plateRules";
+import type { PlateResultSortDirection, PlateResultSortField, PlateResultStatus, PlateResult } from "~/plateResultSorting";
+import { canPreviewPlate, formatPlateForDisplay } from "~/plateRules";
 import { LegacyPlate } from "./LegacyPlate";
-
-export interface PlateResult extends SortablePlateResult {
-  error?: string;
-}
 
 export const statuses = {
   AVAILABLE: { label: "Available", icon: CircleCheck },
@@ -47,7 +43,7 @@ const ResultRow = memo(function ResultRow({ item, onPreview }: { item: PlateResu
   return (
     <tr>
       <td>
-        {item.status === "INVALID" || !/^[A-Z1-9*/]{2,7}$/.test(item.plate) ? (
+        {item.status === "INVALID" || !canPreviewPlate(item.plate) ? (
           <span className="invalid-plate">{text}</span>
         ) : (
           <button type="button" className="preview-button" aria-label={`Preview ${text}`} onClick={() => onPreview(item.plate)}>
@@ -80,11 +76,11 @@ interface ResultsProps {
   onSort: (field: PlateResultSortField) => void;
 }
 
-export function PlateResults({ results, sortField, sortDirection, onSort }: ResultsProps) {
+export const PlateResults = memo(function PlateResults({ results, sortField, sortDirection, onSort }: ResultsProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [preview, setPreview] = useState("");
   const [copyState, setCopyState] = useState("Copy plate");
-  const selected = results.find((row) => row.plate === preview);
+  const selected = preview && results.find((row) => row.plate === preview);
   const text = formatPlateForDisplay(preview);
 
   const openPreview = useCallback((plate: string) => {
@@ -126,13 +122,13 @@ export function PlateResults({ results, sortField, sortDirection, onSort }: Resu
           ))}
         </tbody>
       </table>
-      <dialog ref={dialog} className="preview-dialog" aria-label="Plate preview" closedby="any">
+      <dialog ref={dialog} className="preview-dialog" aria-label="Plate preview" closedby="any" onClose={() => setPreview("")}>
         <form method="dialog">
           <button aria-label="Close">
             <X size={20} aria-hidden />
           </button>
         </form>
-        <LegacyPlate plate={preview} />
+        {preview && <LegacyPlate plate={preview} />}
         <div className="preview-detail">
           <strong>{text}</strong>
           {selected && <Status status={selected.status} />}
@@ -144,4 +140,4 @@ export function PlateResults({ results, sortField, sortDirection, onSort }: Resu
       </dialog>
     </>
   );
-}
+});

@@ -1,4 +1,3 @@
-import { skipToken } from "@tanstack/react-query";
 import {
   ArrowRight,
   BookOpen,
@@ -19,40 +18,32 @@ import {
   Zap,
 } from "lucide-react";
 import Head from "next/head";
-import { type ChangeEvent, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LegacyPlate } from "~/components/LegacyPlate";
-import { PlateResults, statuses, type PlateResult } from "~/components/PlateResults";
+import { PlateResults, statuses } from "~/components/PlateResults";
 import { plateResultsToCsv } from "~/plateResultCsv";
 import {
   sortPlateResults,
   type PlateResultSortDirection as SortDirection,
   type PlateResultSortField as SortField,
   type PlateResultStatus,
+  type PlateResult,
 } from "~/plateResultSorting";
 import {
   formatPlateForDisplay,
   parsePlateCandidates,
   QUICK_IDEA_COUNT,
-  splitPlateCandidateBatch,
+  canPreviewPlate,
+  MAX_PLATE_INPUT_LENGTH,
+  MIN_PROMPT_LENGTH,
+  MAX_PROMPT_LENGTH,
   validatePlateCandidate,
 } from "~/plateRules";
-import { api, type RouterInputs } from "~/utils/api";
+import { searchPlates } from "~/utils/api";
 
 type FilterType = "all" | PlateResultStatus;
 
-interface ActiveRun {
-  requestId: number;
-  input: Set<string>;
-  resultIndex: Map<string, number>;
-  checksUnavailable: boolean;
-  queued: string[];
-  batchComplete: boolean;
-}
-
-interface GenerationProgressState {
-  generatedCount: number;
-  targetCount?: number;
-}
+const defaultSort: { field: SortField; direction: SortDirection } = { field: "status", direction: "asc" };
 
 const promptStarters = [
   { label: "Surfing", icon: Waves, plate: "SURFSUP", prompt: "Surfing, early mornings and sunset drives along the Pacific Coast Highway" },
@@ -95,221 +86,145 @@ function Header() {
 }
 
 export default function Home() {
-  const [{ text: inputText, plates: parsedPlates }, setInput] = useState({ text: "", plates: [] as string[] });
+  const [inputText, setInputText] = useState("");
+  const parsedPlates = useMemo(() => parsePlateCandidates(inputText), [inputText]);
   const [manual, setManual] = useState(false);
   const editor = useRef<HTMLTextAreaElement>(null);
   const [quick, setQuick] = useState(true);
-  const [checksUnavailable, setChecksUnavailable] = useState(false);
   const [generationPrompt, setGenerationPrompt] = useState("");
-  const [searchRequest, setSearchRequest] = useState<RouterInputs["plateChecker"]["search"] | null>(null);
-  const activeRequestRef = useRef<ActiveRun | null>(null);
-  const [generationProgress, setGenerationProgress] = useState<GenerationProgressState | null>(null);
+  const [run, setRun] = useState<AbortController | null>(null);
+  const [generated, setGenerated] = useState<number | null>(null);
+  const [checksUnavailable, setChecksUnavailable] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [plateResults, setResults] = useState<PlateResult[]>([]);
   const [filter, setFilter] = useState<FilterType>("all");
-  const [sortField, setSortField] = useState<SortField>("status");
-  const [sortDirection, setSortDirection] = useState<SortDirection>("asc");
+  const [{ field, direction }, setSort] = useState(defaultSort);
   const [resultQuery, setResultQuery] = useState("");
-  const isChecking = searchRequest !== null;
+  const isChecking = run !== null;
 
-  // A final generation event may repeat earlier deltas or include extra ideas.
-  // Never replace a completed result with a pending row from that final list.
-  function addIdeas(run: ActiveRun, plates: string[]) {
-    const additions: string[] = [];
-    const rows: PlateResult[] = [];
-    for (const plate of plates) {
-      if (!run.input.has(plate)) {
-        run.input.add(plate);
-        additions.push(plate);
+  useEffect(() => () => run?.abort(), [run]);
+
+  async function startRun() {
+    if (run) return;
+    const prompt = generationPrompt.trim();
+    if (manual) {
+      if (!parsedPlates.length) return setErrorMessage("Enter at least one plate idea.");
+      if (parsedPlates.some((plate) => plate.length > MAX_PLATE_INPUT_LENGTH)) {
+        return setErrorMessage("One entry is too long. Separate plates with commas or new lines.");
       }
-      if (!run.resultIndex.has(plate)) {
-        run.resultIndex.set(plate, run.resultIndex.size);
-        rows.push({
-          plate,
-          timestamp: new Date(),
-          status: run.checksUnavailable ? "UNCHECKED" : "CHECKING",
-          error: run.checksUnavailable ? "DMV checks unavailable." : undefined,
-        });
-      }
+    } else if (prompt.length < MIN_PROMPT_LENGTH) {
+      return setErrorMessage(`Describe your idea in at least ${MIN_PROMPT_LENGTH} characters.`);
     }
-    if (additions.length) {
-      const text = formatPlateListForInput(additions);
-      setInput((current) => ({
-        text: current.text ? current.text + "\n" + text : text,
-        plates: [...current.plates, ...additions],
-      }));
-    }
-    if (rows.length) setResults((current) => [...current, ...rows]);
-  }
 
-  function startManualBatch(run: ActiveRun, remaining: string[]) {
-    // Leave space for the rest of the subscription URL and request headers.
-    const [plates, queued] = splitPlateCandidateBatch(remaining, 6000);
-    run.queued = queued;
-    run.batchComplete = false;
-    setSearchRequest({ mode: "manual", plates, requestId: run.requestId });
-  }
-
-  function startRun(request: RouterInputs["plateChecker"]["search"]) {
-    const run: ActiveRun = {
-      requestId: request.requestId,
-      input: new Set(parsedPlates),
-      resultIndex: new Map(plateResults.map((row, index) => [row.plate, index])),
-      checksUnavailable: false,
-      queued: [],
-      batchComplete: false,
-    };
-    activeRequestRef.current = run;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setRun(controller);
     resetFilters();
     setErrorMessage("");
     setChecksUnavailable(false);
-    if (request.mode === "manual") {
-      addIdeas(run, request.plates);
-      startManualBatch(run, request.plates);
-    } else {
-      setSearchRequest(request);
+    setGenerated(manual ? null : 0);
+
+    const rows = new Map(plateResults.map((item) => [item.plate, item]));
+    const ideas = new Set(parsedPlates);
+    const requested = new Set<string>();
+    let unavailable = false;
+    let note = "The check ended early.";
+    let frame = 0;
+
+    // A batch can deliver hundreds of events between paints. Only copy the
+    // rows once per frame, retaining unchanged objects for memoized rows.
+    function publish() {
+      frame = 0;
+      setResults([...rows.values()]);
     }
-  }
-
-  function markUnchecked(message: string) {
-    setResults((current) =>
-      current.map((item) => (item.status === "CHECKING" ? { ...item, status: "UNCHECKED", error: message, timestamp: new Date() } : item)),
-    );
-  }
-
-  function finishRun(note = "The check ended early.") {
-    activeRequestRef.current = null;
-    setSearchRequest(null);
-    setGenerationProgress(null);
-    markUnchecked(note);
-  }
-
-  api.plateChecker.search.useSubscription(searchRequest ?? skipToken, {
-    onData: (trackedData) => {
-      const run = activeRequestRef.current;
-      if (!run || run.requestId !== searchRequest?.requestId) return;
-      const event = trackedData.data;
-      if (event.type === "result") {
-        const data = event.result;
-        const index = run.resultIndex.get(data.plate) ?? run.resultIndex.size;
-        run.resultIndex.set(data.plate, index);
-        setResults((current) => {
-          if (data.status === "CHECKING" && current[index]?.status === "CHECKING") return current;
-          const updated = [...current];
-          updated[index] = data;
-          return updated;
+    function scheduleRender() {
+      frame ||= requestAnimationFrame(publish);
+    }
+    function markUnchecked(error: string) {
+      for (const [plate, row] of rows) {
+        if (row.status === "CHECKING") rows.set(plate, { plate, status: "UNCHECKED", error, timestamp: new Date() });
+      }
+    }
+    function addIdeas(plates: string[]) {
+      for (const plate of plates) {
+        // The final list repeats deltas. Only reset a previous result once per run.
+        if (requested.has(plate)) continue;
+        requested.add(plate);
+        ideas.add(plate);
+        rows.set(plate, {
+          plate,
+          timestamp: new Date(),
+          status: unavailable ? "UNCHECKED" : "CHECKING",
+          error: unavailable ? note : undefined,
         });
-        return;
       }
-      if (event.type === "checks_unavailable") {
-        run.checksUnavailable = true;
-        setChecksUnavailable(true);
-        markUnchecked("DMV checks unavailable.");
-        return;
-      }
-      if (event.type === "check_error") {
-        setErrorMessage(event.message);
-        finishRun(event.message);
-        return;
-      }
-      if (event.type === "generation_error") {
-        setErrorMessage(event.message);
-        setGenerationProgress(null);
-        return;
-      }
-      if (event.type === "complete") {
-        if (run.queued.length) {
-          run.batchComplete = true;
-          return;
+      scheduleRender();
+    }
+
+    if (manual) addIdeas(parsedPlates);
+    try {
+      const input = manual ? { plates: parsedPlates } : { prompt, quick };
+      for await (const event of searchPlates(input, signal)) {
+        if (signal.aborted) break;
+        switch (event.type) {
+          case "result":
+            if (event.result.status !== "CHECKING") {
+              rows.set(event.result.plate, event.result);
+              scheduleRender();
+            }
+            break;
+          case "generation": {
+            const progress = event.event;
+            if (progress.type === "plate") addIdeas([progress.plate]);
+            if (progress.type === "complete") addIdeas(progress.plates);
+            setGenerated(progress.type === "complete" ? null : progress.generatedCount);
+            break;
+          }
+          case "generation_error":
+            setErrorMessage(event.message);
+            setGenerated(null);
+            break;
+          case "checks_unavailable":
+            unavailable = true;
+            note = "DMV checks unavailable.";
+            setChecksUnavailable(true);
+            markUnchecked(note);
+            scheduleRender();
+            break;
+          case "check_error":
+            note = event.message;
+            setErrorMessage(note);
+            break;
         }
-        finishRun();
-        return;
       }
-
-      const progress = event.event;
-      if (progress.type === "plate") addIdeas(run, [progress.plate]);
-      if (progress.type === "complete") {
-        addIdeas(run, progress.plates);
-        setGenerationProgress(null);
-        return;
+    } catch {
+      if (!signal.aborted) {
+        note = "Connection interrupted.";
+        setErrorMessage(
+          requested.size
+            ? "The connection closed early. Check the remaining ideas in Check plates."
+            : "The connection closed before any ideas arrived. Please try again.",
+        );
       }
-      setGenerationProgress({
-        generatedCount: progress.generatedCount,
-        targetCount: progress.targetCount,
-      });
-    },
-    onError: (error) => {
-      if (!activeRequestRef.current || activeRequestRef.current.requestId !== searchRequest?.requestId) return;
-      setErrorMessage(error.message);
-      finishRun("Connection interrupted.");
-    },
-    onComplete: () => {
-      const run = activeRequestRef.current;
-      if (!run || run.requestId !== searchRequest?.requestId) return;
-      if (run.batchComplete) {
-        // Wait for the prior subscription to close before starting the next one.
-        run.requestId++;
-        startManualBatch(run, run.queued);
-        return;
-      }
-      setErrorMessage("The connection closed early. Check the remaining ideas in Check plates.");
-      finishRun("Connection interrupted.");
-    },
-  });
-
-  const handleInputChange = (e: ChangeEvent<HTMLTextAreaElement>) => {
-    const text = formatPlateForDisplay(e.target.value);
-    setInput({ text, plates: parsePlateCandidates(text) });
-  };
-
-  const normalizeInputList = () => {
-    setInput({ text: formatPlateListForInput(parsedPlates), plates: parsedPlates });
-  };
-
-  const handleCheckPlates = () => {
-    if (isChecking) return;
-    if (parsedPlates.length === 0) {
-      setErrorMessage("Enter at least one plate idea.");
-      return;
+    } finally {
+      cancelAnimationFrame(frame);
+      markUnchecked(signal.aborted ? "Stopped before completion." : note);
+      publish();
+      if (!manual) setInputText(formatPlateListForInput([...ideas]));
+      setRun(null);
+      setGenerated(null);
     }
-    if (parsedPlates.some((plate) => plate.length > 32)) {
-      setErrorMessage("One entry is too long. Separate plates with commas or new lines.");
-      return;
-    }
-    startRun({ mode: "manual", plates: parsedPlates, requestId: Date.now() });
-  };
+  }
 
-  const handleGeneratePlates = () => {
-    if (isChecking) return;
-    const prompt = generationPrompt.trim();
-    if (prompt.length < 3) {
-      setErrorMessage("Describe your idea in at least 3 characters.");
-      return;
-    }
-    setGenerationProgress({
-      generatedCount: 0,
-      targetCount: quick ? QUICK_IDEA_COUNT : undefined,
-    });
-    startRun({ mode: "generate", prompt, quick, requestId: Date.now() });
-  };
-
-  const handleStop = () => {
-    finishRun("Stopped before completion.");
-  };
-
-  const handleClear = () => {
-    activeRequestRef.current = null;
-    setSearchRequest(null);
-    setInput({ text: "", plates: [] });
+  function handleClear() {
+    setInputText("");
     setChecksUnavailable(false);
     setResults([]);
     setGenerationPrompt("");
-    setSortField("status");
-    setSortDirection("asc");
-    setGenerationProgress(null);
+    setSort(defaultSort);
     setErrorMessage("");
     resetFilters();
-  };
+  }
 
   function resetFilters() {
     setFilter("all");
@@ -329,62 +244,42 @@ export default function Home() {
     return totals;
   }, [plateResults]);
 
-  const filteredAndSortedResults = useMemo(() => {
-    const query = resultQuery.trim().toLowerCase();
-    const statusQuery = query.toUpperCase();
-    const isStatus = Object.hasOwn(statuses, statusQuery);
-    const filtered = plateResults.filter((r) => {
-      if (filter !== "all" && filter !== r.status) return false;
-
+  const sorted = useMemo(() => sortPlateResults(plateResults, field, direction), [plateResults, field, direction]);
+  const visible = useMemo(() => {
+    const query = resultQuery.trim().toUpperCase();
+    if (!query && filter === "all") return sorted;
+    const isStatus = Object.hasOwn(statuses, query);
+    return sorted.filter(({ plate, status, error }) => {
+      if (filter !== "all" && filter !== status) return false;
       if (!query) return true;
-      if (isStatus) return r.status === statusQuery;
-
-      return (
-        formatPlateForDisplay(r.plate).toLowerCase().includes(query) ||
-        r.status.toLowerCase().startsWith(query) ||
-        (r.error ?? "").toLowerCase().includes(query)
-      );
+      if (isStatus) return status === query;
+      return formatPlateForDisplay(plate).includes(query) || status.startsWith(query) || error?.toUpperCase().includes(query);
     });
+  }, [sorted, filter, resultQuery]);
 
-    return sortPlateResults(filtered, sortField, sortDirection);
-  }, [plateResults, filter, resultQuery, sortField, sortDirection]);
+  const handleSort = useCallback((field: SortField) => {
+    setSort((current) => ({ field, direction: current.field === field && current.direction === "asc" ? "desc" : "asc" }));
+  }, []);
 
-  const handleSort = (field: SortField) => {
-    if (sortField === field) {
-      setSortDirection((prev) => (prev === "asc" ? "desc" : "asc"));
-    } else {
-      setSortField(field);
-      setSortDirection("asc");
-    }
-  };
-
-  const downloadCSV = () => {
-    const csvContent = plateResultsToCsv(filteredAndSortedResults);
-
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+  function downloadCSV() {
     const link = document.createElement("a");
-    const url = URL.createObjectURL(blob);
-    link.setAttribute("href", url);
-    link.setAttribute("download", `plate-check-results-${new Date().toISOString().split("T")[0]}.csv`);
-    link.style.visibility = "hidden";
-    document.body.appendChild(link);
+    link.href = URL.createObjectURL(new Blob([plateResultsToCsv(visible)], { type: "text/csv;charset=utf-8" }));
+    link.download = `plate-check-results-${new Date().toISOString().slice(0, 10)}.csv`;
     link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-  };
+    setTimeout(() => URL.revokeObjectURL(link.href), 0);
+  }
 
   const hasResults = plateResults.length > 0;
   const compact = hasResults || isChecking;
   const firstPlate = parsedPlates[0] ?? "";
   const example = promptStarters.find((starter) => starter.prompt === generationPrompt)?.plate;
-  const preview = manual && firstPlate ? (/^[A-Z1-9*/]{1,7}$/.test(firstPlate) ? firstPlate : "") : (example ?? "SUNSET");
+  const preview = manual && firstPlate ? (canPreviewPlate(firstPlate) ? firstPlate : "") : (example ?? "SUNSET");
   const editorValue = manual ? inputText : generationPrompt;
   const inputHint = manual && !compact && parsedPlates.length === 1 ? validatePlateCandidate(firstPlate).errors[0] : undefined;
   function activityLabel() {
-    if (generationProgress) {
-      const { generatedCount, targetCount } = generationProgress;
-      if (!generatedCount) return "Generating ideas…";
-      return targetCount ? `Generating · ${generatedCount} of ${targetCount}` : `Generating · ${generatedCount} ideas`;
+    if (generated !== null) {
+      if (!generated) return "Generating ideas…";
+      return quick ? `Generating · ${generated} of ${QUICK_IDEA_COUNT}` : `Generating · ${generated} ideas`;
     }
     if (!counts.CHECKING) return "Checking plates…";
     return `Checking ${counts.CHECKING} ${counts.CHECKING === 1 ? "plate" : "plates"}…`;
@@ -397,7 +292,7 @@ export default function Home() {
   }
 
   function clearEditor() {
-    if (manual) setInput({ text: "", plates: [] });
+    if (manual) setInputText("");
     else setGenerationPrompt("");
     setErrorMessage("");
     editor.current?.focus();
@@ -424,7 +319,7 @@ export default function Home() {
               <LegacyPlate plate={preview} />
             </div>
           )}
-          <section className="workbench" aria-label="Find a plate">
+          <section aria-label="Find a plate">
             <div className="modes" role="group" aria-label="Input method">
               <button type="button" aria-pressed={!manual} onClick={() => changeMode(false)} disabled={isChecking}>
                 <Lightbulb size={18} aria-hidden /> Generate ideas
@@ -437,8 +332,7 @@ export default function Home() {
               className="composer"
               onSubmit={(event) => {
                 event.preventDefault();
-                if (manual) handleCheckPlates();
-                else handleGeneratePlates();
+                void startRun();
               }}
             >
               <textarea
@@ -446,18 +340,18 @@ export default function Home() {
                 key={manual ? "manual" : "generate"}
                 aria-label={manual ? "Plate list" : "Describe your plate idea"}
                 rows={manual ? 4 : 3}
-                maxLength={manual ? undefined : 1000}
+                maxLength={manual ? undefined : MAX_PROMPT_LENGTH}
                 placeholder={manual ? "Enter plates separated by commas or new lines" : "Describe your car, hobby, or inside joke…"}
                 autoCapitalize={manual ? "characters" : "sentences"}
                 spellCheck={!manual}
                 value={editorValue}
                 disabled={isChecking}
                 onChange={(event) => {
-                  if (manual) handleInputChange(event);
+                  if (manual) setInputText(formatPlateForDisplay(event.target.value));
                   else setGenerationPrompt(event.target.value);
                   setErrorMessage("");
                 }}
-                onBlur={manual ? normalizeInputList : undefined}
+                onBlur={manual ? () => setInputText(formatPlateListForInput(parsedPlates)) : undefined}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
                     event.preventDefault();
@@ -477,7 +371,7 @@ export default function Home() {
                       <LoaderCircle size={17} aria-hidden />
                       {activityLabel()}
                     </div>
-                    <button type="button" key="stop" className="stop" onClick={handleStop}>
+                    <button type="button" key="stop" className="stop" onClick={() => run.abort()}>
                       <Square size={12} fill="currentColor" aria-hidden />
                       Stop
                     </button>
@@ -560,7 +454,7 @@ export default function Home() {
                   Results <span>{plateResults.length}</span>
                 </h2>
                 <div className="result-actions">
-                  <button type="button" onClick={downloadCSV} disabled={!filteredAndSortedResults.length} title="Download filtered results">
+                  <button type="button" onClick={downloadCSV} disabled={!visible.length} title="Download filtered results">
                     <Download size={16} aria-hidden /> CSV
                   </button>
                   <button type="button" onClick={handleClear} disabled={isChecking}>
@@ -606,8 +500,8 @@ export default function Home() {
                   {counts.AVAILABLE} available
                 </button>
               </div>
-              {filteredAndSortedResults.length > 0 ? (
-                <PlateResults results={filteredAndSortedResults} sortField={sortField} sortDirection={sortDirection} onSort={handleSort} />
+              {visible.length > 0 ? (
+                <PlateResults results={visible} sortField={field} sortDirection={direction} onSort={handleSort} />
               ) : (
                 <p className="no-results">
                   No matching plates.{" "}

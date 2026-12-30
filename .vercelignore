@@ -4,3 +4,5 @@
 .claude/
 .playwright-cli/
 *.tsbuildinfo
+plates.txt
+available-plates.txt

@@ -41,15 +41,15 @@ const dies: Record<string, string> = {
   9: "M2 74H9Q30 74 30 41V11Q30 0 19 0H11Q0 0 0 11V31Q0 42 11 42H19Q30 42 30 31",
 };
 
-function Lettering({ text, pitch }: { text: string; pitch: number }) {
+const Lettering = memo(function Lettering({ text, pitch }: { text: string; pitch: number }) {
   const width = (text.length - (text.match(/\//g)?.length ?? 0) / 2) * pitch;
   let x = -width / 2 + pitch / 2 - 15;
-  return [...text].map((letter) => {
+  return Array.from(text, (letter) => {
     const position = x;
     x += letter === "/" ? pitch / 2 : pitch;
     return dies[letter] ? <path key={position} d={dies[letter]} transform={`translate(${position} 0)`} /> : null;
   });
-}
+});
 
 export const LegacyPlate = memo(function LegacyPlate({ plate }: { plate: string }) {
   const id = useId();
@@ -68,6 +68,11 @@ export const LegacyPlate = memo(function LegacyPlate({ plate }: { plate: string 
         <filter id={id + "-grain"}>
           <feTurbulence type="fractalNoise" baseFrequency=".8" numOctaves="3" stitchTiles="stitch" />
         </filter>
+        <g id={id + "-mount"}>
+          <rect x="-9" y="-3.5" width="18" height="9" rx="4.5" fill="#ffffff50" />
+          <rect x="-9" y="-5" width="18" height="9" rx="4.5" fill="#0e0e0d" />
+          <rect x="-8" y="-2.5" width="16" height="6" rx="3" fill="#dad8cf" />
+        </g>
         <g id={id + "-stamp"} fill="none" strokeLinejoin="round" strokeLinecap="square">
           <g transform="translate(200 23) scale(.304 .276)" strokeWidth="11">
             <Lettering text="CALIFORNIA" pitch={55} />
@@ -84,15 +89,7 @@ export const LegacyPlate = memo(function LegacyPlate({ plate }: { plate: string 
         <rect x="9" y="8" width="382" height="182" rx="10" stroke="#ffffff42" strokeWidth="3" />
         <rect x="9" y="9" width="382" height="182" rx="10" stroke="#2b2b29" strokeWidth="3" />
       </g>
-      {[75, 325].flatMap((x) =>
-        [21, 179].map((y) => (
-          <g key={x + "-" + y} transform={`translate(${x} ${y})`}>
-            <rect x="-9" y="-3.5" width="18" height="9" rx="4.5" fill="#ffffff50" />
-            <rect x="-9" y="-5" width="18" height="9" rx="4.5" fill="#0e0e0d" />
-            <rect x="-8" y="-2.5" width="16" height="6" rx="3" fill="#dad8cf" />
-          </g>
-        )),
-      )}
+      {[75, 325].flatMap((x) => [21, 179].map((y) => <use key={x + "-" + y} href={`#${id}-mount`} x={x} y={y} />))}
       <use href={"#" + id + "-stamp"} y="2.7" stroke="#080808" />
       <use href={"#" + id + "-stamp"} y="1.2" stroke="#92500b" />
       <use href={"#" + id + "-stamp"} y="-.8" stroke="#ffe497" />

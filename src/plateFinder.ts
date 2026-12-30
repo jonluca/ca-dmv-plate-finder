@@ -3,10 +3,9 @@ import userAgents from "top-user-agents";
 import { waitForDmvRequest } from "./dmvRequestLimiter";
 import { formatPlateForDisplay, MAX_PERSONALIZED_PLATE_LENGTH, normalizePlateCandidate, validatePlateCandidate } from "./plateRules";
 
-const USER_AGENT = userAgents[0];
+const USER_AGENT = userAgents[0] ?? "California Plate Finder";
 const REFERER_URL = "https://www.dmv.ca.gov/wasapp/ipp2/initPers.do";
 const VALIDATION_ENDPOINT = "https://www.dmv.ca.gov/wasapp/ipp2/checkPers.do";
-const MAX_ERROR_RESPONSE_LENGTH = 200;
 const DMV_DIAGNOSTIC_HEADERS = ["server", "x-cache", "via", "x-amz-cf-id", "x-amz-cf-pop", "retry-after", "age"] as const;
 const MAX_DIAGNOSTIC_HEADER_LENGTH = 200;
 
@@ -32,6 +31,10 @@ export class DmvHttpError extends Error {
   readonly stage: DmvRequestStage;
   readonly retryAfterMs?: number;
   readonly diagnostics: DmvHttpDiagnostics;
+
+  get blocksChecks() {
+    return this.statusCode === 403 || this.statusCode === 429;
+  }
 
   constructor(
     statusCode: number,
@@ -65,218 +68,137 @@ interface PlateFinderOptions {
 }
 
 export class PlateFinder {
-  private agent: Agent;
-  private sessionId: string = "";
-  private cookies: string = "";
-  private request: PlateFinderRequest;
+  private readonly agent = new Agent({
+    keepAliveTimeout: 60_000,
+    keepAliveMaxTimeout: 600_000,
+    connections: 1,
+    pipelining: 1,
+    connect: { timeout: 10_000 },
+  });
+  private readonly lifecycle = new AbortController();
   private readonly signal: AbortSignal;
-  private lifecycle = new AbortController();
-  public availablePlates: string[];
-  public platesChecked = 0;
-  private plateGenerator: AsyncGenerator<string>;
+  private readonly cookies = new Map<string, string>();
+  private readonly send: PlateFinderRequest;
+  private readonly waitForSlot?: typeof waitForDmvRequest;
+  private readonly timeoutMs: number;
+  private readonly plateGenerator: AsyncIterable<string> | Iterable<string>;
+  readonly availablePlates: string[] = [];
+  platesChecked = 0;
 
-  constructor(plateGenerator: AsyncGenerator<string>, options: PlateFinderOptions = {}) {
-    this.plateGenerator = plateGenerator;
-    this.availablePlates = [];
-    this.agent = new Agent({
-      keepAliveTimeout: 60000,
-      keepAliveMaxTimeout: 600000,
-      connections: 1,
-      pipelining: 1,
-      connect: { timeout: 10000 },
-    });
+  constructor(plates: AsyncIterable<string> | Iterable<string> = [], options: PlateFinderOptions = {}) {
+    this.plateGenerator = plates;
     this.signal = options.signal ? AbortSignal.any([this.lifecycle.signal, options.signal]) : this.lifecycle.signal;
-    const timeoutMs = options.requestTimeoutMs ?? 20000;
-    const send: PlateFinderRequest =
-      options.request ?? ((url, requestOptions) => request(url, requestOptions) as Promise<PlateFinderResponse>);
-    const waitForSlot = options.waitForSlot ?? (options.request ? undefined : waitForDmvRequest);
-    this.request = async (url, requestOptions) => {
-      // Queue time is outside the network timeout. Stop and close still cancel both phases.
-      if (waitForSlot) await waitForSlot(this.signal);
-      this.signal.throwIfAborted();
-      return send(url, {
-        ...requestOptions,
-        dispatcher: this.agent,
-        signal: AbortSignal.any([this.signal, AbortSignal.timeout(timeoutMs)]),
-        headersTimeout: timeoutMs,
-        bodyTimeout: timeoutMs,
-      });
-    };
+    this.timeoutMs = options.requestTimeoutMs ?? 20_000;
+    this.send = options.request ?? request;
+    this.waitForSlot = options.waitForSlot ?? (options.request ? undefined : waitForDmvRequest);
   }
 
   async close(): Promise<void> {
     this.lifecycle.abort();
-    // Bun's native Undici shim has no dispatcher lifecycle; its requests are
-    // canceled by the signal above. Node owns a real Agent that must be destroyed.
+    // Bun's Undici shim uses the signal and has no dispatcher lifecycle.
     await this.agent.destroy?.();
+  }
+
+  private async request(stage: DmvRequestStage, form?: URLSearchParams): Promise<string> {
+    // All session traffic shares the limiter. Queue time is outside the network timeout.
+    if (this.waitForSlot) await this.waitForSlot(this.signal);
+    this.signal.throwIfAborted();
+    const headers: Record<string, string> = { "User-Agent": USER_AGENT };
+    if (form) {
+      headers.Referer = REFERER_URL;
+      headers["Content-Type"] = "application/x-www-form-urlencoded";
+      if (this.cookies.size) headers.Cookie = Array.from(this.cookies, ([name, value]) => `${name}=${value}`).join("; ");
+    } else {
+      headers.Accept = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+    }
+    if (stage === "availability") {
+      headers.Accept = "*/*";
+      headers["Accept-Language"] = "en-US,en;q=0.9";
+      headers.Origin = "https://www.dmv.ca.gov";
+    }
+
+    const {
+      statusCode,
+      headers: responseHeaders,
+      body,
+    } = await this.send(form ? VALIDATION_ENDPOINT : REFERER_URL, {
+      method: form ? "POST" : "GET",
+      headers,
+      body: form?.toString(),
+      dispatcher: this.agent,
+      signal: AbortSignal.any([this.signal, AbortSignal.timeout(this.timeoutMs)]),
+      headersTimeout: this.timeoutMs,
+      bodyTimeout: this.timeoutMs,
+    });
+    // Drain errors for connection reuse. A truncated error page must not hide a 403 or 429.
+    const bodyText = statusCode === 200 ? await body.text() : await body.text().catch(() => "");
+    this.signal.throwIfAborted();
+    if (statusCode !== 200) {
+      const error = new DmvHttpError(statusCode, stage, responseHeaders["retry-after"], { headers: responseHeaders, bodyText });
+      logDmvHttpError(error);
+      throw error;
+    }
+
+    const setCookie = responseHeaders["set-cookie"];
+    for (const cookie of typeof setCookie === "string" ? [setCookie] : (setCookie ?? [])) {
+      const pair = cookie.split(";", 1)[0]!;
+      const separator = pair.indexOf("=");
+      const name = separator > 0 && pair.slice(0, separator).trim();
+      if (name) this.cookies.set(name, pair.slice(separator + 1).trim());
+    }
+    return bodyText;
   }
 
   async initialize(): Promise<void> {
     try {
-      const startPage = await this.request(REFERER_URL, {
-        method: "GET",
-        headers: {
-          Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-          "User-Agent": USER_AGENT,
-        },
-      });
-      const startPageText = await startPage.body.text();
-      this.signal.throwIfAborted();
-      this.captureCookies(startPage.headers["set-cookie"]);
-
-      if (startPage.statusCode !== 200) {
-        throw new DmvHttpError(startPage.statusCode, "start", startPage.headers["retry-after"], {
-          headers: startPage.headers,
-          bodyText: startPageText,
-        });
-      }
-
-      const acknowledgment = await this.request(VALIDATION_ENDPOINT, {
-        method: "POST",
-        headers: {
-          Referer: REFERER_URL,
-          "User-Agent": USER_AGENT,
-          "Content-Type": "application/x-www-form-urlencoded",
-          ...(this.cookies && { Cookie: this.cookies }),
-        },
-        body: new URLSearchParams({
-          acknowledged: "true",
-          _acknowledged: "on",
-        }).toString(),
-      });
-      const acknowledgmentText = await acknowledgment.body.text();
-      this.signal.throwIfAborted();
-      this.captureCookies(acknowledgment.headers["set-cookie"]);
-
-      if (acknowledgment.statusCode !== 200) {
-        throw new DmvHttpError(acknowledgment.statusCode, "acknowledgment", acknowledgment.headers["retry-after"], {
-          headers: acknowledgment.headers,
-          bodyText: acknowledgmentText,
-        });
-      }
-
-      if (!this.sessionId) {
-        throw new Error("DMV did not return a JSESSIONID cookie");
-      }
+      await this.request("start");
+      await this.request("acknowledgment", new URLSearchParams({ acknowledged: "true", _acknowledged: "on" }));
+      if (!this.cookies.get("JSESSIONID")) throw new Error("DMV did not return a JSESSIONID cookie");
     } catch (error) {
-      if (error instanceof DmvHttpError) {
-        if (!this.signal.aborted) logDmvHttpError(error);
-        throw error;
-      }
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to initialize session: ${errorMessage}`, { cause: error });
+      if (error instanceof DmvHttpError) throw error;
+      throw new Error(`Failed to initialize session: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }
-  }
-
-  private captureCookies(setCookieHeader: string | string[] | undefined): void {
-    const cookiePairs = parseSetCookieHeader(setCookieHeader);
-    if (cookiePairs.length === 0) {
-      return;
-    }
-
-    const cookieJar = parseCookieHeader(this.cookies);
-    for (const [name, value] of cookiePairs) {
-      cookieJar.set(name, value);
-      if (name === "JSESSIONID") {
-        this.sessionId = value;
-      }
-    }
-
-    this.cookies = Array.from(cookieJar, ([name, value]) => `${name}=${value}`).join("; ");
-  }
-
-  private updatePayload(plateNumber: string): Record<string, string> {
-    const normalizedPlate = normalizePlateCandidate(plateNumber);
-    const newPayload = {
-      plateType: "Z",
-      plateName: "California 1960s Legacy",
-      plateLength: String(MAX_PERSONALIZED_PLATE_LENGTH),
-      vehicleType: "AUTO",
-    } as Record<string, string>;
-
-    // Populate the payload with plate characters
-    for (let i = 0; i < MAX_PERSONALIZED_PLATE_LENGTH; i++) {
-      newPayload[`plateChar${i}`] = normalizedPlate[i] || "";
-    }
-
-    return newPayload;
   }
 
   async getPlateStatus(plate: string): Promise<PlateStatus> {
     const validation = validatePlateCandidate(plate);
-    if (!validation.valid) {
-      console.error(`Invalid plate ${formatPlateForDisplay(validation.plate || plate)}: ${validation.errors.join("; ")}`);
-      return "INVALID";
+    if (!validation.valid) return "INVALID";
+
+    const form = new URLSearchParams({
+      plateType: "Z",
+      plateName: "California 1960s Legacy",
+      plateLength: String(MAX_PERSONALIZED_PLATE_LENGTH),
+      vehicleType: "AUTO",
+    });
+    for (let i = 0; i < MAX_PERSONALIZED_PLATE_LENGTH; i++) {
+      form.set(`plateChar${i}`, validation.plate[i] ?? "");
     }
 
-    const payload = this.updatePayload(validation.plate);
-
     try {
-      const requestHeaders = {
-        Accept: "*/*",
-        "Accept-Language": "en-US,en;q=0.9",
-        "Content-Type": "application/x-www-form-urlencoded",
-        Origin: "https://www.dmv.ca.gov",
-        Referer: REFERER_URL,
-        "User-Agent": USER_AGENT,
-        Cookie: this.cookies,
-      };
-
-      const { statusCode, headers, body } = await this.request(VALIDATION_ENDPOINT, {
-        method: "POST",
-        headers: requestHeaders,
-        body: new URLSearchParams(payload).toString(),
-      });
-
-      const responseText = await body.text();
-      this.signal.throwIfAborted();
-      this.captureCookies(headers["set-cookie"]);
-
-      if (statusCode !== 200) {
-        throw new DmvHttpError(statusCode, "availability", headers["retry-after"], { headers, bodyText: responseText });
+      const data: unknown = JSON.parse(await this.request("availability", form));
+      const code = data && typeof data === "object" && "code" in data ? data.code : undefined;
+      switch (code) {
+        case "AVAILABLE":
+          this.availablePlates.push(validation.plate);
+          return "AVAILABLE";
+        case "VALIDATION":
+          return "INVALID";
+        case "TAKEN":
+        case "NOT_AVAILABLE":
+          return "UNAVAILABLE";
+        default:
+          return "ERROR";
       }
-
-      const responseData: unknown = JSON.parse(responseText);
-      const plateStatus = responseData && typeof responseData === "object" && "code" in responseData ? responseData.code : undefined;
-
-      if (plateStatus === "AVAILABLE") {
-        console.log(`${formatPlateForDisplay(validation.plate)} is AVAILABLE`);
-        this.availablePlates.push(validation.plate);
-        return "AVAILABLE";
-      }
-
-      if (plateStatus === "VALIDATION") {
-        return "INVALID";
-      }
-
-      if (plateStatus === "TAKEN" || plateStatus === "NOT_AVAILABLE") {
-        return "UNAVAILABLE";
-      }
-
-      throw new Error(`Unrecognized DMV availability response: ${formatResponseSnippet(responseText)}`);
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      if (!this.signal.aborted) {
-        if (error instanceof DmvHttpError) logDmvHttpError(error);
-        else console.error(`Error checking plate ${formatPlateForDisplay(plate)}: ${errorMessage}`);
-      }
-      if (error instanceof DmvHttpError && (error.statusCode === 403 || error.statusCode === 429)) {
-        throw error;
-      }
+      if (error instanceof DmvHttpError && error.blocksChecks) throw error;
       return "ERROR";
     }
   }
 
   async run(): Promise<void> {
-    if (this.signal.aborted) return;
-    for await (const plate of this.plateGenerator) {
-      if (this.signal.aborted) return;
-      const status = await this.getPlateStatus(plate);
-      if (this.signal.aborted) return;
-      if (status === "ERROR") {
-        console.error(`Failed to check plate ${formatPlateForDisplay(plate)}`);
-      }
-      this.platesChecked++;
+    for await (const { plate, status } of this.checkPlatesWithResults()) {
+      if (status === "AVAILABLE") console.log(`${formatPlateForDisplay(plate)} is available`);
+      if (status === "ERROR") throw new Error(`Failed to check plate ${formatPlateForDisplay(plate)}`);
     }
   }
 
@@ -286,11 +208,8 @@ export class PlateFinder {
       if (this.signal.aborted) return;
       const status = await this.getPlateStatus(plate);
       if (this.signal.aborted) return;
-      if (status === "ERROR") {
-        console.error(`Failed to check plate ${formatPlateForDisplay(plate)}`);
-      }
       this.platesChecked++;
-      yield { plate: plate.toUpperCase(), status };
+      yield { plate: normalizePlateCandidate(plate), status };
     }
   }
 }
@@ -330,62 +249,4 @@ function parseRetryAfter(value: string | undefined): number | undefined {
   }
   const retryAt = Date.parse(trimmedValue);
   return Number.isFinite(retryAt) ? Math.max(0, retryAt - Date.now()) : undefined;
-}
-
-function parseSetCookieHeader(setCookieHeader: string | string[] | undefined): Array<[string, string]> {
-  if (!setCookieHeader) {
-    return [];
-  }
-
-  const setCookies = Array.isArray(setCookieHeader) ? setCookieHeader : [setCookieHeader];
-
-  return setCookies.flatMap((cookie) => {
-    const [cookiePair] = cookie.split(";", 1);
-    if (!cookiePair) {
-      return [];
-    }
-
-    const separatorIndex = cookiePair.indexOf("=");
-    if (separatorIndex <= 0) {
-      return [];
-    }
-
-    const name = cookiePair.slice(0, separatorIndex).trim();
-    const value = cookiePair.slice(separatorIndex + 1).trim();
-
-    return name ? [[name, value] as [string, string]] : [];
-  });
-}
-
-function parseCookieHeader(cookieHeader: string): Map<string, string> {
-  const cookieJar = new Map<string, string>();
-  if (!cookieHeader) {
-    return cookieJar;
-  }
-
-  for (const cookie of cookieHeader.split(";")) {
-    const separatorIndex = cookie.indexOf("=");
-    if (separatorIndex <= 0) {
-      continue;
-    }
-
-    const name = cookie.slice(0, separatorIndex).trim();
-    const value = cookie.slice(separatorIndex + 1).trim();
-    if (name) {
-      cookieJar.set(name, value);
-    }
-  }
-
-  return cookieJar;
-}
-
-function formatResponseSnippet(responseText: string): string {
-  const compactResponseText = responseText.replaceAll(/\s+/g, " ").trim();
-  if (!compactResponseText) {
-    return "empty response";
-  }
-
-  return compactResponseText.length > MAX_ERROR_RESPONSE_LENGTH
-    ? `${compactResponseText.slice(0, MAX_ERROR_RESPONSE_LENGTH)}...`
-    : compactResponseText;
 }

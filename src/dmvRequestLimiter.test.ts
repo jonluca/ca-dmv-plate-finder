@@ -1,47 +1,46 @@
 import assert from "node:assert/strict";
+import { test } from "node:test";
 import { createDmvRequestLimiter } from "./dmvRequestLimiter";
 
-const wait = createDmvRequestLimiter(20);
-const started: number[] = [];
-await Promise.all(
-  Array.from({ length: 4 }, async () => {
-    await wait(new AbortController().signal);
-    started.push(Date.now());
-  }),
-);
-for (let index = 1; index < started.length; index++) {
-  assert(started[index]! - started[index - 1]! >= 20, "Concurrent sessions must share one request start rate.");
-}
-
-const waitWithCancellation = createDmvRequestLimiter(20);
-await waitWithCancellation(new AbortController().signal);
-const controller = new AbortController();
-const cancelled = waitWithCancellation(controller.signal);
-const rejection = assert.rejects(cancelled);
-controller.abort();
-await rejection;
-await waitWithCancellation(new AbortController().signal);
-await assert.rejects(waitWithCancellation(AbortSignal.abort()));
-await waitWithCancellation(new AbortController().signal);
-
-const waitBehindAnotherSession = createDmvRequestLimiter(50);
-await waitBehindAnotherSession(new AbortController().signal);
-const completionOrder: string[] = [];
-const queuedRequest = waitBehindAnotherSession(new AbortController().signal).then(() => completionOrder.push("queued"));
-const queuedController = new AbortController();
-let canceledRequestStarted = false;
-const canceledBehindQueuedRequest = waitBehindAnotherSession(queuedController.signal).then(() => {
-  canceledRequestStarted = true;
+test("concurrent sessions share a single start rate", async () => {
+  const wait = createDmvRequestLimiter(20);
+  const started = await Promise.all(
+    Array.from({ length: 4 }, async () => {
+      await wait(new AbortController().signal);
+      return performance.now();
+    }),
+  );
+  for (let i = 1; i < started.length; i++) {
+    // The timer is set before the waiting caller resumes.
+    assert.ok(started[i]! - started[i - 1]! >= 19);
+  }
 });
-const queuedRejection = assert.rejects(canceledBehindQueuedRequest, (error) => {
-  assert.equal(error, queuedController.signal.reason);
-  completionOrder.push("canceled");
-  return true;
+
+test("canceling a pending or already aborted request leaves the limiter usable", async () => {
+  const wait = createDmvRequestLimiter(10);
+  const { signal } = new AbortController();
+  await wait(signal);
+  const controller = new AbortController();
+  const rejection = assert.rejects(wait(controller.signal));
+  controller.abort();
+  await rejection;
+  await wait(signal);
+  await assert.rejects(wait(AbortSignal.abort()));
+  await wait(signal);
 });
-queuedController.abort(new Error("Search stopped"));
-await queuedRejection;
-assert.deepEqual(completionOrder, ["canceled"], "Cancellation must reject before the preceding queued request receives its slot.");
-await queuedRequest;
-await waitBehindAnotherSession(new AbortController().signal);
-assert.deepEqual(completionOrder, ["canceled", "queued"]);
-assert.equal(canceledRequestStarted, false, "A canceled queued request must never proceed to its downstream request.");
+
+test("cancellation takes effect while another session is waiting ahead", async () => {
+  const wait = createDmvRequestLimiter(50);
+  const { signal } = new AbortController();
+  await wait(signal);
+  const order: string[] = [];
+  const queued = wait(signal).then(() => order.push("queued"));
+  const controller = new AbortController();
+  const canceled = wait(controller.signal).then(() => order.push("started"));
+  controller.abort(new Error("Search stopped"));
+  await assert.rejects(canceled, (error) => error === controller.signal.reason);
+  assert.deepEqual(order, []);
+  await queued;
+  await wait(signal);
+  assert.deepEqual(order, ["queued"]);
+});

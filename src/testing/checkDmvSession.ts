@@ -1,52 +1,31 @@
 #!/usr/bin/env bun
 
-import { PlateFinder, type PlateStatus } from "../plateFinder.js";
-import { formatPlateForDisplay, validatePlateCandidate } from "../plateRules.js";
+import { PlateFinder } from "../plateFinder";
+import { formatPlateForDisplay, validatePlateCandidate } from "../plateRules";
 
-const DEFAULT_SAMPLE_PLATE = "ABC123";
-
-async function* createEmptyPlateGenerator(): AsyncGenerator<string> {
-  for (const plate of [] as string[]) {
-    yield plate;
-  }
-}
-
-async function main(): Promise<void> {
-  const inputPlates = process.argv.slice(2);
-  const platesToCheck = inputPlates.length > 0 ? inputPlates : [DEFAULT_SAMPLE_PLATE];
-  const finder = new PlateFinder(createEmptyPlateGenerator());
-  const statuses: PlateStatus[] = [];
-
-  console.log("Initializing DMV session...");
-  await finder.initialize();
-  console.log("DMV session initialized.");
-
-  for (const plate of platesToCheck) {
-    const validation = validatePlateCandidate(plate);
-    if (!validation.valid) {
-      console.error(`${formatPlateForDisplay(validation.plate || plate)}: INVALID_INPUT (${validation.errors.join("; ")})`);
+const plates = process.argv.slice(2);
+if (!plates.length) plates.push("ABC123");
+const finder = new PlateFinder();
+let initialized = false;
+try {
+  for (const input of plates) {
+    const { plate, valid, errors } = validatePlateCandidate(input);
+    if (!valid) {
+      console.error(`${input}: INVALID_INPUT (${errors.join(" ")})`);
       process.exitCode = 1;
       continue;
     }
-
-    const status = await finder.getPlateStatus(validation.plate);
-    statuses.push(status);
-    console.log(`${formatPlateForDisplay(validation.plate)}: ${status}`);
-
-    if (status === "ERROR") {
-      process.exitCode = 1;
+    if (!initialized) {
+      await finder.initialize();
+      initialized = true;
     }
+    const status = await finder.getPlateStatus(plate);
+    console.log(`${formatPlateForDisplay(plate)}: ${status}`);
+    if (status === "ERROR") process.exitCode = 1;
   }
-
-  if (statuses.length === 0) {
-    process.exitCode = 1;
-  }
-}
-
-try {
-  await main();
 } catch (error) {
-  const errorMessage = error instanceof Error ? error.message : String(error);
-  console.error(errorMessage);
-  process.exit(1);
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exitCode = 1;
+} finally {
+  await finder.close();
 }

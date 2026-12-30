@@ -1,40 +1,30 @@
-export type PlateResultStatus = "AVAILABLE" | "UNAVAILABLE" | "INVALID" | "ERROR" | "CHECKING" | "UNCHECKED";
+import type { PlateCheckEvent } from "./server/plateCheckStream";
+
+export type PlateResultStatus = PlateCheckEvent["status"] | "UNCHECKED";
+export type PlateResult = Omit<PlateCheckEvent, "status"> & { status: PlateResultStatus };
 export type PlateResultSortField = "plate" | "status" | "timestamp";
 export type PlateResultSortDirection = "asc" | "desc";
 
-export interface SortablePlateResult {
-  plate: string;
-  status: PlateResultStatus;
-  timestamp: Date;
-}
-
-const STATUS_SORT_ORDER: Record<PlateResultStatus, number> = {
+const STATUS_SORT_ORDER = {
   AVAILABLE: 0,
   CHECKING: 1,
   UNCHECKED: 2,
   INVALID: 3,
   ERROR: 4,
   UNAVAILABLE: 5,
+} satisfies Record<PlateResultStatus, number>;
+
+const compare: Record<PlateResultSortField, (a: PlateResult, b: PlateResult) => number> = {
+  plate: (a, b) => a.plate.localeCompare(b.plate),
+  status: (a, b) => STATUS_SORT_ORDER[a.status] - STATUS_SORT_ORDER[b.status],
+  timestamp: (a, b) => a.timestamp.getTime() - b.timestamp.getTime(),
 };
 
-function comparePlateResults(a: SortablePlateResult, b: SortablePlateResult, sortField: PlateResultSortField): number {
-  switch (sortField) {
-    case "plate":
-      return a.plate.localeCompare(b.plate);
-    case "status":
-      return STATUS_SORT_ORDER[a.status] - STATUS_SORT_ORDER[b.status];
-    case "timestamp":
-      return a.timestamp.getTime() - b.timestamp.getTime();
-  }
-}
-
-export function sortPlateResults<T extends SortablePlateResult>(
-  results: T[],
-  sortField: PlateResultSortField,
-  sortDirection: PlateResultSortDirection,
+export function sortPlateResults<T extends PlateResult>(
+  results: readonly T[],
+  field: PlateResultSortField,
+  direction: PlateResultSortDirection,
 ): T[] {
-  return [...results].sort((a, b) => {
-    const comparison = comparePlateResults(a, b, sortField);
-    return sortDirection === "asc" ? comparison : -comparison;
-  });
+  const comparator = compare[field];
+  return [...results].sort(direction === "asc" ? comparator : (a, b) => comparator(b, a));
 }

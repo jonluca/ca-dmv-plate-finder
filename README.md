@@ -1,83 +1,43 @@
-# CA DMV Plate Finder
+# California Plate Finder
 
-A script that finds available custom license plates through the California DMV's online system. This is the codebase corresponding to this blog post on [finding available California license plates](https://blog.jonlu.ca/posts/ca-plate-checker).
+Generate ideas and check availability for personalized California 1960s Legacy plates. The [original write-up](https://blog.jonlu.ca/posts/ca-plate-checker) explains the DMV checker.
 
-## Prerequisites
+## Run locally
 
-- [Bun](https://bun.sh/)
+Use [Bun](https://bun.sh/) and the Node version in `.nvmrc`. From the project root, run
 
-## Installation
-
-1. Clone the repository:
-
-```bash
-git clone https://github.com/jonluca/ca-dmv-plate-finder.git
-cd ca-dmv-plate-finder
-```
-
-2. Install dependencies:
-
-```bash
-bun install
-```
-
-## Usage
-
-### Web Application
-
-```bash
+```sh
+bun install --frozen-lockfile
 bun run dev
 ```
 
-Open http://localhost:3000. Manual checks work without AI credentials. For generation, use the project's Vercel AI Gateway identity (`vercel env pull .env.local` for development), an `AI_GATEWAY_API_KEY`, or a direct `OPENAI_API_KEY`. The gateway takes precedence when available. The default model is `gpt-5.4-nano`. Set `OPENAI_MODEL` to change it.
+Open [localhost:3000](http://localhost:3000). **Check plates** works without AI credentials. Separate entries with commas, semicolons, or new lines. A space represents a full space and `/` a half space. The checker normalizes and deduplicates entries before sending valid plates to the DMV.
 
-Quick requests up to 24 ideas. Explore generates a broader list. Both stream validated, unique ideas while one DMV session warms up. A second session can help with slow checks once six ideas are waiting. Sessions in each server process share a limit of two DMV request starts per second.
+**Generate ideas** uses Vercel AI Gateway with an `AI_GATEWAY_API_KEY` or the project's OIDC identity. For local development, use `vercel env pull .env.local` or set `OPENAI_API_KEY` for direct access. Gateway credentials take precedence. Set `OPENAI_MODEL` to override the default `gpt-5.4-nano`.
 
-If the DMV refuses a request or rate limits checks, generation can still finish. Unchecked ideas stay in the manual list. Stop run cancels generation and open DMV requests. `vercel.json` enables cancellation propagation in production. If the stream disconnects after results arrive, completed results stay visible and generation does not restart automatically.
+Quick requests up to 24 ideas. Explore generates a broader set. The first DMV session warms up during generation. A second can open when six plates are waiting. All sessions in one process share a limit of two DMV request starts per second, including setup. The 20-second network timeout starts after each request leaves the queue.
 
-### Running the CLI
+If the DMV refuses or rate limits checks, generation can finish. **Stop** cancels the active run. A disconnect ends the run without retrying it. Completed results stay visible and unchecked ideas remain in **Check plates** until you clear them or leave the page. CSV exports follow the current search, filter and sort order.
 
-Run the command from the project root. It reads `plates.txt` if present and generates combinations otherwise. Successful runs replace `available-plates.txt` with the sorted list of available plates.
+## Command line
 
-```bash
+Put one plate per line in `plates.txt`. Without that file the CLI tries all three-character combinations with replacement from A–Z and 1–9, which can take over an hour.
+
+```sh
 bun run find-plates
-```
-
-The CLI defaults to two DMV sessions. Set `NUM_PARALLEL` to a positive integer to change the number of sessions. All sessions share the same limit of two request starts per second. The 20-second network timeout starts after each request leaves the queue.
-
-```bash
 NUM_PARALLEL=1 bun run find-plates
 ```
 
-### Customizing Plate Input
+The CLI opens up to two sessions by default. Set `NUM_PARALLEL` from 1 to 10 to change that limit. A completed run replaces `available-plates.txt` with sorted results. No valid input or a failed check leaves the previous file intact. The checked-in list is a historical snapshot.
 
-The application supports two methods for providing plates to check:
+## Verify changes
 
-#### Method 1: Using a plates.txt File (Recommended)
-
-Create a `plates.txt` file in the project root with one plate per line:
-
-```
-ABC123
-TESLA1
-GITHUB
-CODING
+```sh
+bun test
+bun run typecheck
+bun run lint
+bun run format:check
+bun run build
 ```
 
-The application will automatically detect and stream plates from this file.
-
-#### Method 2: Generating Combinations
-
-If no `plates.txt` file exists, the application will generate 3-character combinations. You can modify the `getNextPlate()` generator in `src/index.ts` to customize the generation pattern:
-
-```typescript
-import { combinationsWithReplacement } from "combinatorial-generators";
-
-async function* getNextPlate(): AsyncGenerator<string> {
-  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ123456789";
-
-  for (const combo of combinationsWithReplacement(chars, 3)) {
-    yield combo.join("");
-  }
-}
-```
+Tests use local fixtures. To check a real DMV session, run `bun run test:dmv-session ABC123`.

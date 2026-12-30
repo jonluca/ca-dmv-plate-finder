@@ -1,7 +1,8 @@
 import { setTimeout as delay } from "node:timers/promises";
 
-// Share one start rate across sessions in this process. Concurrent workers must
-// not multiply request volume or burst every time new candidates arrive.
+export const MAX_DMV_SESSIONS = 10;
+
+// Queue starts, not whole requests. All sessions in this process share one rate.
 export function createDmvRequestLimiter(intervalMs = 500) {
   let previousStart = Promise.resolve();
   let nextStartAt = 0;
@@ -9,30 +10,18 @@ export function createDmvRequestLimiter(intervalMs = 500) {
   return (signal: AbortSignal): Promise<void> => {
     if (signal.aborted) return Promise.reject(signal.reason);
     const start = previousStart.then(async () => {
-      signal.throwIfAborted();
-      while (Date.now() < nextStartAt) {
-        await delay(nextStartAt - Date.now(), undefined, { signal });
+      while (performance.now() < nextStartAt) {
+        await delay(nextStartAt - performance.now(), undefined, { signal });
       }
       signal.throwIfAborted();
-      nextStartAt = Date.now() + intervalMs;
+      nextStartAt = performance.now() + intervalMs;
     });
-    // An aborted request must neither poison the queue nor reserve a slot.
+    // Preserve queue order without reserving a slot for a canceled caller.
     previousStart = start.catch(() => undefined);
-    // Keep the internal queue ordered, but release a canceled caller immediately
-    // even when its turn is still behind another session's waiting request.
     return new Promise<void>((resolve, reject) => {
       const onAbort = () => reject(signal.reason);
       signal.addEventListener("abort", onAbort, { once: true });
-      start.then(
-        () => {
-          signal.removeEventListener("abort", onAbort);
-          resolve();
-        },
-        (error) => {
-          signal.removeEventListener("abort", onAbort);
-          reject(error);
-        },
-      );
+      start.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
     });
   };
 }

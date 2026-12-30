@@ -1,16 +1,6 @@
-/** @type {import("next").NextConfig} */
-const config = {
+import type { NextConfig } from "next";
+
+export default {
   reactStrictMode: true,
-
-  /**
-   * If you are using `appDir` then you must comment the below `i18n` config out.
-   *
-   * @see https://github.com/vercel/next.js/issues/41980
-   */
-  i18n: {
-    locales: ["en"],
-    defaultLocale: "en",
-  },
-};
-
-export default config;
+  i18n: { locales: ["en"], defaultLocale: "en" },
+} satisfies NextConfig;

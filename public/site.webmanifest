@@ -1,7 +1,7 @@
 {
   "name": "California Plate Finder",
   "short_name": "Plate Finder",
-  "description": "Check California DMV license plate availability",
+  "description": "Generate ideas and check availability for California 1960s Legacy plates.",
   "icons": [
     {
       "src": "/favicon-16x16.png",

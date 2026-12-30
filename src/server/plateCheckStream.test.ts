@@ -1,28 +1,12 @@
 import assert from "node:assert/strict";
+import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
 
 import { checkPlateCandidates, type PlateCheckEvent, type PlateCheckFinder } from "./plateCheckStream";
 import { DmvHttpError, type PlateStatus } from "../plateFinder";
 
-function gate() {
-  let resolve!: () => void;
-  let reject!: (error: Error) => void;
-  const promise = new Promise<void>((resolvePromise, rejectPromise) => {
-    resolve = resolvePromise;
-    reject = rejectPromise;
-  });
-  return { promise, resolve, reject };
-}
-
 async function* candidates(plates: string[]) {
   yield* plates;
-}
-
-async function collect(stream: AsyncIterable<PlateCheckEvent>) {
-  const events: PlateCheckEvent[] = [];
-  for await (const event of stream) {
-    events.push(event);
-  }
-  return events;
 }
 
 async function nextResult(stream: AsyncGenerator<PlateCheckEvent>) {
@@ -35,9 +19,9 @@ async function nextResult(stream: AsyncGenerator<PlateCheckEvent>) {
   }
 }
 
-async function firstResultDoesNotWaitForOtherSessions() {
-  const firstInitialization = gate();
-  const slowInitialization = gate();
+test("a slow second initialization does not delay the first result", async () => {
+  const firstInitialization = Promise.withResolvers<void>();
+  const slowInitialization = Promise.withResolvers<void>();
   const initialized = [firstInitialization, slowInitialization];
   let created = 0;
   let closed = 0;
@@ -63,12 +47,12 @@ async function firstResultDoesNotWaitForOtherSessions() {
   assert.equal((await nextResult(stream)).plate, "ALPHA");
   assert.equal(created, 2, "Start another session while the initialized session checks plates");
   assert.equal((await nextResult(stream)).plate, "BETA");
-  await collect(stream);
+  await Array.fromAsync(stream);
   assert.equal(closed, 2);
-}
+});
 
-async function workersOwnSessionsExclusively() {
-  const slowCheck = gate();
+test("each DMV session handles only one active check", async () => {
+  const slowCheck = Promise.withResolvers<void>();
   let created = 0;
   const checked: string[] = [];
   const stream = checkPlateCandidates(candidates(["ALPHA", "BETA", "GAMMA", "DELTA"]), {
@@ -99,12 +83,12 @@ async function workersOwnSessionsExclusively() {
   assert.equal(created, 2);
   slowCheck.resolve();
   assert.equal((await nextResult(stream)).plate, "ALPHA");
-  await collect(stream);
+  await Array.fromAsync(stream);
   assert.deepEqual(checked, ["BETA", "GAMMA", "DELTA", "ALPHA"]);
-}
+});
 
-async function reusesOneSessionAcrossStreamingCandidates() {
-  const secondCandidate = gate();
+test("reuse the session across gaps in a live stream", async () => {
+  const secondCandidate = Promise.withResolvers<void>();
   let created = 0;
   let closed = 0;
   async function* source() {
@@ -130,13 +114,13 @@ async function reusesOneSessionAcrossStreamingCandidates() {
   assert.equal(closed, 0, "Keep the session while more candidates can arrive");
   secondCandidate.resolve();
   assert.equal((await nextResult(stream)).plate, "BETA");
-  await collect(stream);
+  await Array.fromAsync(stream);
   assert.equal(created, 1);
   assert.equal(closed, 1);
-}
+});
 
-async function defaultReusesOneSessionForQueuedBatch() {
-  const initialization = gate();
+test("use one session by default even when candidates queue up", async () => {
+  const initialization = Promise.withResolvers<void>();
   const plates = ["ALPHA", "BETA", "GAMMA", "DELTA", "EPSLN", "ZETA"];
   const checked: string[] = [];
   let created = 0;
@@ -167,16 +151,16 @@ async function defaultReusesOneSessionForQueuedBatch() {
     assert.equal(next.value.status, "CHECKING");
   }
   initialization.resolve();
-  const results = await collect(stream);
+  const results = await Array.fromAsync(stream);
   assert.deepEqual(checked, plates);
   assert.equal(results.filter((event) => event.status === "AVAILABLE").length, plates.length);
   assert.equal(created, 1, "A queued batch must not create extra sessions that consume shared request slots");
   assert.equal(initialized, 1);
   assert.equal(closed, 1);
-}
+});
 
-async function warmsOneSessionAndCancelsWithoutWaitingForSource() {
-  const started = gate();
+test("warm one session and cancel without waiting on the source", async () => {
+  const started = Promise.withResolvers<void>();
   const controller = new AbortController();
   let created = 0;
   let closed = 0;
@@ -218,16 +202,17 @@ async function warmsOneSessionAndCancelsWithoutWaitingForSource() {
   assert.equal(workerSignal?.aborted, true);
   assert.equal(closed, 1);
   assert.equal(returned, true);
-}
+});
 
-async function handlesFailuresValidationAndDeduplication() {
-  let created = 0;
+test("validate and deduplicate, then recover from a failed session", async () => {
+  const lifecycle: string[] = [];
   const checked: string[] = [];
-  const events = await collect(
+  const events = await Array.fromAsync(
     checkPlateCandidates(candidates([" alpha ", "ALPHA", "0BAD", "BETA", "GAMMA"]), {
       concurrency: 1,
       createFinder: () => {
-        const fails = created++ === 0;
+        const fails = lifecycle.length === 0;
+        lifecycle.push("open");
         return {
           initialize: async () => {
             if (fails) {
@@ -238,20 +223,26 @@ async function handlesFailuresValidationAndDeduplication() {
             checked.push(plate);
             return "AVAILABLE";
           },
-          close: async () => undefined,
+          async close() {
+            await setImmediate();
+            lifecycle.push("close");
+          },
         };
       },
     }),
   );
   const terminal = events.filter((event) => event.status !== "CHECKING");
   assert.equal(terminal.length, 4);
-  assert.equal(terminal.find((event) => event.plate === "ALPHA")?.status, "ERROR");
+  const failed = terminal.find((event) => event.plate === "ALPHA");
+  assert.equal(failed?.status, "ERROR");
+  assert.equal(failed.error, "Failed to initialize DMV session.");
   assert.equal(terminal.find((event) => event.plate === "0BAD")?.status, "INVALID");
   assert.deepEqual(checked, ["BETA", "GAMMA"]);
-}
+  assert.deepEqual(lifecycle, ["open", "close", "open", "close"]);
+});
 
-async function allSessionFailuresStillFinishEveryPlate() {
-  const events = await collect(
+test("all session failures still finish every plate", async () => {
+  const events = await Array.fromAsync(
     checkPlateCandidates(candidates(["ALPHA", "BETA", "GAMMA"]), {
       createFinder: () => ({
         initialize: async () => {
@@ -263,11 +254,11 @@ async function allSessionFailuresStillFinishEveryPlate() {
     }),
   );
   assert.equal(events.filter((event) => event.status === "ERROR").length, 3);
-}
+});
 
-async function initializationBlocksStopWithoutReplacementSessions() {
+test("do not replace sessions blocked during initialization", async () => {
   for (const statusCode of [403, 429]) {
-    const initialization = gate();
+    const initialization = Promise.withResolvers<void>();
     const error = new DmvHttpError(statusCode, "start");
     let created = 0;
     let closed = 0;
@@ -292,17 +283,17 @@ async function initializationBlocksStopWithoutReplacementSessions() {
 
     assert.equal((await stream.next()).value.status, "CHECKING");
     initialization.reject(error);
-    await assert.rejects(collect(stream), (actual) => actual === error);
+    await assert.rejects(Array.fromAsync(stream), (actual) => actual === error);
     assert.equal(created, 1, `HTTP ${statusCode} must not open a new session for every remaining plate`);
     assert.equal(checked, 0);
     assert.equal(closed, 1);
     assert.equal(workerSignal?.aborted, true);
   }
-}
+});
 
-async function availabilityBlockKeepsResultsAndStopsSource() {
+test("retain prior results and close the input source on a blocked check", async () => {
   for (const statusCode of [403, 429]) {
-    const blockedCheck = gate();
+    const blockedCheck = Promise.withResolvers<void>();
     const error = new DmvHttpError(statusCode, "availability");
     let nextCandidate = 0;
     let returned = false;
@@ -347,17 +338,17 @@ async function availabilityBlockKeepsResultsAndStopsSource() {
     assert.equal(firstResult.plate, "ALPHA");
     assert.equal(firstResult.status, "AVAILABLE");
     blockedCheck.reject(error);
-    await assert.rejects(collect(stream), (actual) => actual === error);
+    await assert.rejects(Array.fromAsync(stream), (actual) => actual === error);
     assert.deepEqual(checked, ["ALPHA", "BETA"]);
     assert.equal(created, 1);
     assert.equal(closed, 1);
     assert.equal(returned, true, "Return the upstream source even when its next candidate is still pending");
     assert.equal(workerSignal?.aborted, true);
   }
-}
+});
 
-async function blockedCheckClosesOtherInitializingSessions() {
-  const startedSecondSession = gate();
+test("a blocked check cancels other sessions immediately", async () => {
+  const startedSecondSession = Promise.withResolvers<void>();
   let created = 0;
   let closed = 0;
   let canceledInitialization = false;
@@ -394,14 +385,14 @@ async function blockedCheckClosesOtherInitializingSessions() {
     },
   });
 
-  await assert.rejects(collect(stream), (actual) => actual === error);
+  await assert.rejects(Array.fromAsync(stream), (actual) => actual === error);
   assert.equal(created, 2);
   assert.equal(closed, 2);
   assert.equal(canceledInitialization, true);
   assert.deepEqual(checked, ["ALPHA"]);
-}
+});
 
-async function iteratorReturnClosesActiveChecks() {
+test("returning the iterator closes active checks", async () => {
   let closed = 0;
   let workerSignal: AbortSignal | undefined;
   const stream = checkPlateCandidates(candidates(["ALPHA"]), {
@@ -427,9 +418,9 @@ async function iteratorReturnClosesActiveChecks() {
   await stream.return(undefined);
   assert.equal(workerSignal?.aborted, true);
   assert.equal(closed, 1);
-}
+});
 
-async function boundsTheTotalCandidateQueue() {
+test("bound the total unique candidate queue", async () => {
   let results = 0;
   const stream = checkPlateCandidates(candidates(Array.from({ length: 1001 }, (_value, index) => String(index).padStart(4, "0"))), {
     createFinder: () => {
@@ -443,31 +434,45 @@ async function boundsTheTotalCandidateQueue() {
     }
   }, /at most 1000 unique plates/);
   assert.equal(results, 1000);
-}
+});
 
-for (const test of [
-  firstResultDoesNotWaitForOtherSessions,
-  workersOwnSessionsExclusively,
-  reusesOneSessionAcrossStreamingCandidates,
-  defaultReusesOneSessionForQueuedBatch,
-  warmsOneSessionAndCancelsWithoutWaitingForSource,
-  handlesFailuresValidationAndDeduplication,
-  allSessionFailuresStillFinishEveryPlate,
-  initializationBlocksStopWithoutReplacementSessions,
-  availabilityBlockKeepsResultsAndStopsSource,
-  blockedCheckClosesOtherInitializingSessions,
-  iteratorReturnClosesActiveChecks,
-  boundsTheTotalCandidateQueue,
-]) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await Promise.race([
-      test(),
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error(`${test.name} did not finish`)), 3000);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
+test("reject unsafe concurrency and skip sessions for canceled searches", async () => {
+  for (const concurrency of [0, -1, 1.5, 11]) {
+    await assert.rejects(checkPlateCandidates(candidates([]), { concurrency }).next(), /concurrency/);
   }
-}
+  const stream = checkPlateCandidates(candidates(["WAVE"]), {
+    signal: AbortSignal.abort(),
+    warmup: true,
+    createFinder: () => assert.fail("Unexpected session"),
+  });
+  assert.deepEqual(await Array.fromAsync(stream), []);
+});
+
+test("finish pending checks before reporting a source failure, without exposing upstream details", async () => {
+  async function* source() {
+    yield "FIRST";
+    yield "LAST";
+    throw new Error("Source stopped");
+  }
+  const terminal: PlateCheckEvent[] = [];
+  const stream = checkPlateCandidates(source(), {
+    createFinder: () => ({
+      async initialize() {},
+      async getPlateStatus(plate) {
+        if (plate === "FIRST") throw new Error("Private upstream detail");
+        return "AVAILABLE";
+      },
+      async close() {},
+    }),
+  });
+  await assert.rejects(async () => {
+    for await (const event of stream) if (event.status !== "CHECKING") terminal.push(event);
+  }, /Source stopped/);
+  assert.deepEqual(
+    terminal.map(({ plate, status, error }) => [plate, status, error]),
+    [
+      ["FIRST", "ERROR", "Failed to check plate."],
+      ["LAST", "AVAILABLE", undefined],
+    ],
+  );
+});

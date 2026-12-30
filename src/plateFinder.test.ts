@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { test } from "node:test";
 import { createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { request as httpRequest } from "undici";
@@ -9,11 +10,11 @@ import {
   type PlateFinderRequest,
   type PlateFinderRequestOptions,
   type PlateFinderResponse,
-} from "./plateFinder.js";
+} from "./plateFinder";
 
 type StubResponse = {
-  statusCode: number;
-  headers?: Record<string, string | string[] | undefined>;
+  statusCode?: number;
+  headers?: PlateFinderResponse["headers"];
   bodyText?: string;
 };
 
@@ -34,54 +35,31 @@ function createStubRequest(responses: StubResponse[]): { request: PlateFinderReq
       requests.push({ url, options });
 
       return {
-        statusCode: response.statusCode,
+        statusCode: response.statusCode ?? 200,
         headers: response.headers ?? {},
-        body: {
-          text: async () => response.bodyText ?? "",
-        },
-      } satisfies PlateFinderResponse;
+        body: { text: async () => response.bodyText ?? "" },
+      };
     },
   };
 }
 
-function getHeader(options: PlateFinderRequestOptions, headerName: string): string | string[] | undefined {
-  const headers = options.headers;
-  if (!headers || typeof headers !== "object" || Symbol.iterator in headers) {
-    return undefined;
-  }
-
-  return (headers as Record<string, string | string[] | undefined>)[headerName];
+function cookie(request: RecordedRequest | undefined) {
+  const headers = request?.options.headers;
+  return headers && "Cookie" in headers ? headers.Cookie : undefined;
 }
 
-async function* createPlateGenerator(): AsyncGenerator<string> {
-  for (const plate of ["TESTME"]) {
-    yield plate;
-  }
-}
-
-async function assertInitializesWithBrowserSessionCookies(): Promise<void> {
+test("carry updated session cookies through initialization and availability", async (t) => {
   const { request, requests } = createStubRequest([
     {
-      statusCode: 200,
-      headers: {
-        "set-cookie": ["AWSALB=sticky; Path=/", "JSESSIONID=start-session; Path=/; HttpOnly"],
-      },
-      bodyText: "<html>start</html>",
+      headers: { "set-cookie": ["AWSALB=sticky; Path=/", "JSESSIONID=start-session; Path=/; HttpOnly"] },
     },
     {
-      statusCode: 200,
-      headers: {
-        "set-cookie": ["JSESSIONID=ack-session; Path=/; HttpOnly", "TS01dc4fc6=security; Path=/; Secure"],
-      },
-      bodyText: '{ "success": false, "code": "VALIDATION" }',
+      headers: { "set-cookie": ["JSESSIONID=ack-session; Path=/; HttpOnly", "TS01dc4fc6=security; Path=/; Secure"] },
     },
-    {
-      statusCode: 200,
-      headers: {},
-      bodyText: '{ "success": true, "code": "TAKEN" }',
-    },
+    { bodyText: '{"code":"TAKEN"}' },
   ]);
-  const finder = new PlateFinder(createPlateGenerator(), { request });
+  const finder = new PlateFinder([], { request });
+  t.after(() => finder.close());
 
   await finder.initialize();
   const status = await finder.getPlateStatus("TESTME");
@@ -92,42 +70,24 @@ async function assertInitializesWithBrowserSessionCookies(): Promise<void> {
   assert.equal(requests[0]?.options.method, "GET");
   assert.equal(requests[1]?.url, "https://www.dmv.ca.gov/wasapp/ipp2/checkPers.do");
   assert.equal(requests[1]?.options.method, "POST");
-  assert.equal(requests[1] ? getHeader(requests[1].options, "Cookie") : undefined, "AWSALB=sticky; JSESSIONID=start-session");
-  assert.equal(
-    requests[2] ? getHeader(requests[2].options, "Cookie") : undefined,
-    "AWSALB=sticky; JSESSIONID=ack-session; TS01dc4fc6=security",
-  );
-  await finder.close();
-}
+  assert.equal(cookie(requests[1]), "AWSALB=sticky; JSESSIONID=start-session");
+  assert.equal(cookie(requests[2]), "AWSALB=sticky; JSESSIONID=ack-session; TS01dc4fc6=security");
+});
 
-async function assertMissingSessionCookieFailsClearly(): Promise<void> {
-  const { request } = createStubRequest([
-    {
-      statusCode: 200,
-      headers: {
-        "set-cookie": "AWSALB=sticky; Path=/",
-      },
-      bodyText: "<html>start</html>",
-    },
-    {
-      statusCode: 200,
-      headers: {},
-      bodyText: '{ "success": false, "code": "VALIDATION" }',
-    },
-  ]);
-  const finder = new PlateFinder(createPlateGenerator(), { request });
+test("require a session cookie", async (t) => {
+  const { request } = createStubRequest([{ headers: { "set-cookie": "AWSALB=sticky; Path=/" } }, {}]);
+  const finder = new PlateFinder([], { request });
+  t.after(() => finder.close());
 
   await assert.rejects(() => finder.initialize(), /Failed to initialize session: DMV did not return a JSESSIONID cookie/);
-  await finder.close();
-}
+});
 
-async function assertAccessErrorsPropagateWithoutRetrying(): Promise<void> {
+test("report refusals once at every stage without logging private details", async (t) => {
+  const log = t.mock.method(console, "error", () => {});
   for (const statusCode of [403, 429]) {
     for (const stage of ["start", "acknowledgment", "availability"] as const) {
       const sessionResponse = {
-        statusCode: 200,
         headers: { "set-cookie": "JSESSIONID=test-session; Path=/" },
-        bodyText: "Session initialized",
       };
       const precedingResponses =
         stage === "start" ? [] : stage === "acknowledgment" ? [sessionResponse] : [sessionResponse, sessionResponse];
@@ -150,7 +110,8 @@ async function assertAccessErrorsPropagateWithoutRetrying(): Promise<void> {
           bodyText: "<html>Internal upstream request details should not reach the user. Generated by cloudfront (CloudFront)</html>",
         },
       ]);
-      const finder = new PlateFinder(createPlateGenerator(), { request });
+      const finder = new PlateFinder([], { request });
+      t.after(() => finder.close());
       const expectedDiagnostics = {
         headers: {
           server: "CloudFront",
@@ -163,48 +124,54 @@ async function assertAccessErrorsPropagateWithoutRetrying(): Promise<void> {
         },
         responseKind: "cloudfront_error",
       };
-      const errorLogs: unknown[][] = [];
-      const originalConsoleError = console.error;
-      console.error = (...args: unknown[]) => {
-        errorLogs.push(args);
-      };
-      try {
-        if (stage === "availability") await finder.initialize();
-        await assert.rejects(stage === "availability" ? () => finder.getPlateStatus("TESTME") : () => finder.initialize(), (error) => {
-          assert.ok(error instanceof DmvHttpError);
-          assert.equal(error.statusCode, statusCode);
-          assert.equal(error.stage, stage);
-          assert.match(error.message, new RegExp(`HTTP ${statusCode}`));
-          assert.doesNotMatch(error.message, /<html>|Internal upstream/);
-          assert.equal(error.retryAfterMs, statusCode === 429 ? 120000 : undefined);
-          assert.deepEqual(error.diagnostics, expectedDiagnostics);
-          assert.doesNotMatch(JSON.stringify(error), /private-cookie|private-auth|Internal upstream|<html>|TESTME/);
-          return true;
-        });
-        assert.equal(errorLogs.length, 1, "Each failed DMV response must produce exactly one diagnostic log.");
-        assert.equal(errorLogs[0]?.length, 1);
-        const logText = errorLogs[0]?.[0];
-        assert.equal(typeof logText, "string");
-        assert.doesNotMatch(logText as string, /private-cookie|private-auth|Internal upstream|<html>|TESTME/);
-        assert.deepEqual(JSON.parse(logText as string), {
-          event: "dmv_http_error",
-          statusCode,
-          stage,
-          ...expectedDiagnostics,
-          ...(statusCode === 429 && { retryAfterMs: 120000 }),
-        });
-        assert.equal(requests.length, precedingResponses.length + 1, "Blocked requests must propagate without another DMV request");
-        assert.deepEqual(finder.availablePlates, []);
-        assert.equal(finder.platesChecked, 0);
-      } finally {
-        console.error = originalConsoleError;
-        await finder.close();
-      }
+      log.mock.resetCalls();
+      if (stage === "availability") await finder.initialize();
+      await assert.rejects(stage === "availability" ? () => finder.getPlateStatus("TESTME") : () => finder.initialize(), (error) => {
+        assert.ok(error instanceof DmvHttpError);
+        assert.equal(error.statusCode, statusCode);
+        assert.equal(error.stage, stage);
+        assert.match(error.message, new RegExp(`HTTP ${statusCode}`));
+        assert.doesNotMatch(error.message, /<html>|Internal upstream/);
+        assert.equal(error.retryAfterMs, statusCode === 429 ? 120000 : undefined);
+        assert.deepEqual(error.diagnostics, expectedDiagnostics);
+        assert.doesNotMatch(JSON.stringify(error), /private-cookie|private-auth|Internal upstream|<html>|TESTME/);
+        return true;
+      });
+      assert.equal(log.mock.callCount(), 1, "Each failed DMV response must produce exactly one diagnostic log.");
+      const args = log.mock.calls[0]!.arguments;
+      assert.equal(args.length, 1);
+      const logText: unknown = args[0];
+      assert.ok(typeof logText === "string");
+      assert.doesNotMatch(logText, /private-cookie|private-auth|Internal upstream|<html>|TESTME/);
+      assert.deepEqual(JSON.parse(logText), {
+        event: "dmv_http_error",
+        statusCode,
+        stage,
+        ...expectedDiagnostics,
+        ...(statusCode === 429 && { retryAfterMs: 120000 }),
+      });
+      assert.equal(requests.length, precedingResponses.length + 1, "Blocked requests must propagate without another DMV request");
+      assert.deepEqual(finder.availablePlates, []);
+      assert.equal(finder.platesChecked, 0);
     }
   }
-}
+});
 
-function assertRetryAfterMetadataIsParsed(): void {
+test("a truncated error page still stops checks on a refusal", async (t) => {
+  const log = t.mock.method(console, "error", () => {});
+  const finder = new PlateFinder([], {
+    request: async () => ({
+      statusCode: 429,
+      headers: { "retry-after": "5" },
+      body: { text: () => Promise.reject(new Error("Response truncated")) },
+    }),
+  });
+  t.after(() => finder.close());
+  await assert.rejects(finder.getPlateStatus("WAVE"), { name: "DmvHttpError", statusCode: 429, retryAfterMs: 5000 });
+  assert.equal(log.mock.callCount(), 1);
+});
+
+test("parse both Retry-After formats", () => {
   assert.equal(new DmvHttpError(429, "start", ["3"]).retryAfterMs, 3000);
   assert.equal(new DmvHttpError(429, "start", "0").retryAfterMs, 0);
   assert.equal(new DmvHttpError(429, "start", "invalid").retryAfterMs, undefined);
@@ -215,9 +182,10 @@ function assertRetryAfterMetadataIsParsed(): void {
   const after = Date.now();
   assert.ok(error.retryAfterMs !== undefined);
   assert.ok(error.retryAfterMs >= retryAt - after && error.retryAfterMs <= retryAt - before);
-}
+});
 
-async function assertReusesConnectionsAfterAnErrorResponse(): Promise<void> {
+test("drain error responses and reuse the connection", async (t) => {
+  const log = t.mock.method(console, "error", () => {});
   let connections = 0;
   let calls = 0;
   const server = createServer((_request, response) => {
@@ -228,28 +196,25 @@ async function assertReusesConnectionsAfterAnErrorResponse(): Promise<void> {
   });
   server.on("connection", () => connections++);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server[Symbol.asyncDispose]());
   const address = server.address();
   assert.ok(address && typeof address === "object");
-  const finder = new PlateFinder(createPlateGenerator(), {
-    request: (url, options) =>
-      httpRequest(`http://127.0.0.1:${address.port}${new URL(url).pathname}`, options) as Promise<PlateFinderResponse>,
+  const finder = new PlateFinder([], {
+    request: (url, options) => httpRequest(`http://127.0.0.1:${address.port}${new URL(url).pathname}`, options),
   });
-  try {
-    await finder.initialize();
-    assert.equal(await finder.getPlateStatus("TESTME"), "ERROR");
-    assert.equal(await finder.getPlateStatus("TESTME"), "UNAVAILABLE");
-    assert.equal(calls, 4);
-    assert.equal(connections, 1, "Initialization and plate checks should reuse one connection, including after an HTTP error");
-  } finally {
-    await finder.close();
-    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
-  }
-}
+  t.after(() => finder.close());
+  await finder.initialize();
+  assert.equal(await finder.getPlateStatus("TESTME"), "ERROR");
+  assert.equal(await finder.getPlateStatus("TESTME"), "UNAVAILABLE");
+  assert.equal(log.mock.callCount(), 1);
+  assert.equal(calls, 4);
+  assert.equal(connections, 1, "Initialization and plate checks should reuse one connection, including after an HTTP error");
+});
 
-async function assertNetworkTimeoutExcludesQueueTime(): Promise<void> {
+test("exclude limiter queue time from the request timeout", async (t) => {
   const timeoutMs = 20;
   let started = false;
-  const finder = new PlateFinder(createPlateGenerator(), {
+  const finder = new PlateFinder(["TESTME"], {
     requestTimeoutMs: timeoutMs,
     waitForSlot: async (signal) => {
       // This wait alone would exhaust a timeout created before queueing.
@@ -265,23 +230,20 @@ async function assertNetworkTimeoutExcludesQueueTime(): Promise<void> {
       assert.fail("A stalled request should time out after leaving the queue.");
     },
   });
-  try {
-    await assert.rejects(finder.initialize(), (error) => {
-      assert.ok(error instanceof Error && error.cause instanceof Error);
-      assert.equal(error.cause.name, "TimeoutError");
-      return true;
-    });
-    assert.equal(started, true);
-  } finally {
-    await finder.close();
-  }
-}
+  t.after(() => finder.close());
+  await assert.rejects(finder.initialize(), (error) => {
+    assert.ok(error instanceof Error && error.cause instanceof Error);
+    assert.equal(error.cause.name, "TimeoutError");
+    return true;
+  });
+  assert.equal(started, true);
+});
 
-async function assertCancellationDuringQueue(): Promise<void> {
+test("cancel requests before leaving the queue", async () => {
   for (const cancel of ["stop", "close"]) {
     const controller = new AbortController();
     let queueSignal: AbortSignal | undefined;
-    const finder = new PlateFinder(createPlateGenerator(), {
+    const finder = new PlateFinder(["TESTME"], {
       signal: controller.signal,
       waitForSlot: async (signal) => {
         queueSignal = signal;
@@ -300,11 +262,11 @@ async function assertCancellationDuringQueue(): Promise<void> {
     await rejection;
     await finder.close();
   }
-}
+});
 
-async function assertClosingCancelsAnActiveRequest(): Promise<void> {
+test("closing cancels active requests", async () => {
   let requestSignal: AbortSignal | undefined;
-  const finder = new PlateFinder(createPlateGenerator(), {
+  const finder = new PlateFinder(["TESTME"], {
     request: (_url, options) => {
       const signal = options.signal;
       assert.ok(signal instanceof AbortSignal);
@@ -319,14 +281,15 @@ async function assertClosingCancelsAnActiveRequest(): Promise<void> {
   await finder.close();
   await rejection;
   assert.equal(requestSignal?.aborted, true);
-}
+});
 
-async function assertOnlyKnownResponsesDetermineAvailability(): Promise<void> {
+test("accept only known availability codes", async (t) => {
   const cases = [
     ['{"code":"AVAILABLE"}', "AVAILABLE"],
     ['{"code":"TAKEN"}', "UNAVAILABLE"],
     ['{"success":false,"code":"NOT_AVAILABLE","message":"PLATE_NOT_AVAILABLE"}', "UNAVAILABLE"],
     ['{"code":"VALIDATION"}', "INVALID"],
+    ["not JSON", "ERROR"],
     ["{}", "ERROR"],
     ["[]", "ERROR"],
     ["null", "ERROR"],
@@ -335,18 +298,15 @@ async function assertOnlyKnownResponsesDetermineAvailability(): Promise<void> {
     ['{"code":"ERROR"}', "ERROR"],
   ] as const;
   const { request } = createStubRequest(cases.map(([bodyText]) => ({ statusCode: 200, bodyText })));
-  const finder = new PlateFinder(createPlateGenerator(), { request });
-  try {
-    for (const [bodyText, expectedStatus] of cases) {
-      assert.equal(await finder.getPlateStatus("TESTME"), expectedStatus, `Unexpected status for ${bodyText}`);
-    }
-    assert.deepEqual(finder.availablePlates, ["TESTME"]);
-  } finally {
-    await finder.close();
+  const finder = new PlateFinder(["TESTME"], { request });
+  t.after(() => finder.close());
+  for (const [bodyText, expectedStatus] of cases) {
+    assert.equal(await finder.getPlateStatus("TESTME"), expectedStatus, `Unexpected status for ${bodyText}`);
   }
-}
+  assert.deepEqual(finder.availablePlates, ["TESTME"]);
+});
 
-async function assertCancellationStopsCandidateConsumption(): Promise<void> {
+test("stop consuming candidates after cancellation", async (t) => {
   for (const mode of ["run", "results"] as const) {
     const controller = new AbortController();
     let candidatesConsumed = 0;
@@ -370,44 +330,53 @@ async function assertCancellationStopsCandidateConsumption(): Promise<void> {
         return { statusCode: 200, headers: {}, body: { text: async () => '{"code":"AVAILABLE"}' } };
       },
     });
-    try {
-      if (mode === "run") {
-        await finder.run();
-      } else {
-        const results = [];
-        for await (const result of finder.checkPlatesWithResults()) results.push(result);
-        assert.deepEqual(results, [], "Canceled checks must not emit stale results");
-      }
-      assert.equal(requests, 1);
-      assert.equal(candidatesConsumed, 1, "Cancellation must stop pulling candidates");
-      assert.equal(finder.platesChecked, 0);
-      assert.deepEqual(finder.availablePlates, []);
-      assert.equal(generatorClosed, true);
-    } finally {
-      await finder.close();
+    t.after(() => finder.close());
+    if (mode === "run") {
+      await finder.run();
+    } else {
+      assert.deepEqual(await Array.fromAsync(finder.checkPlatesWithResults()), [], "Canceled checks must not emit stale results");
     }
+    assert.equal(requests, 1);
+    assert.equal(candidatesConsumed, 1, "Cancellation must stop pulling candidates");
+    assert.equal(finder.platesChecked, 0);
+    assert.deepEqual(finder.availablePlates, []);
+    assert.equal(generatorClosed, true);
   }
-}
+});
 
-async function assertClosedFinderDoesNotStartRequests(): Promise<void> {
+test("a closed session makes no further requests", async () => {
   const { request, requests } = createStubRequest([{ statusCode: 200, bodyText: '{"code":"AVAILABLE"}' }]);
-  const finder = new PlateFinder(createPlateGenerator(), { request });
+  const finder = new PlateFinder(["TESTME"], { request });
   await finder.close();
   assert.equal(await finder.getPlateStatus("TESTME"), "ERROR");
   await finder.run();
   await assert.rejects(() => finder.initialize(), /Failed to initialize session/);
   assert.equal(requests.length, 0);
   assert.equal(finder.platesChecked, 0);
-}
+});
 
-await assertInitializesWithBrowserSessionCookies();
-await assertMissingSessionCookieFailsClearly();
-await assertAccessErrorsPropagateWithoutRetrying();
-assertRetryAfterMetadataIsParsed();
-await assertReusesConnectionsAfterAnErrorResponse();
-await assertNetworkTimeoutExcludesQueueTime();
-await assertCancellationDuringQueue();
-await assertClosingCancelsAnActiveRequest();
-await assertOnlyKnownResponsesDetermineAvailability();
-await assertCancellationStopsCandidateConsumption();
-await assertClosedFinderDoesNotStartRequests();
+test("send seven character slots and keep full and half spaces distinct", async (t) => {
+  const { request, requests } = createStubRequest([{ bodyText: '{"code":"AVAILABLE"}' }, { bodyText: '{"code":"NOT_AVAILABLE"}' }]);
+  const finder = new PlateFinder([" go/ car ", "XY"], { request });
+  t.after(() => finder.close());
+  assert.equal(await finder.getPlateStatus("X0"), "INVALID");
+  assert.equal(requests.length, 0);
+  assert.deepEqual(await Array.fromAsync(finder.checkPlatesWithResults()), [
+    { plate: "GO/*CAR", status: "AVAILABLE" },
+    { plate: "XY", status: "UNAVAILABLE" },
+  ]);
+  const fields = requests.map(({ options }) => {
+    assert.ok(typeof options.body === "string");
+    return new URLSearchParams(options.body);
+  });
+  assert.equal(fields[0]?.get("plateType"), "Z");
+  assert.equal(fields[0]?.get("plateLength"), "7");
+  assert.deepEqual(
+    fields.map((form) => Array.from({ length: 7 }, (_, i) => form.get(`plateChar${i}`))),
+    [
+      ["G", "O", "/", "*", "C", "A", "R"],
+      ["X", "Y", "", "", "", "", ""],
+    ],
+  );
+  assert.equal(finder.platesChecked, 2);
+});

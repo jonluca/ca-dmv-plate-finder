@@ -1,37 +1,27 @@
 import { z } from "zod";
 import { tracked } from "@trpc/server";
 import { createTRPCRouter, publicProcedure } from "~/server/api/trpc";
-import { MAX_PLATES_PER_CHECK, uniquePlateCandidates } from "~/plateRules";
+import { MAX_PLATES_PER_CHECK, MAX_PLATE_INPUT_LENGTH } from "~/plateRules";
 import { checkPlateCandidates } from "~/server/plateCheckStream";
 import { streamPlateSearch } from "~/server/plateSearch";
-import { lastEventIdSchema } from "./subscriptionInput";
+import { generationInput, lastEventIdSchema, subscriptionInput } from "./subscriptionInput";
 
 const PlatesSchema = z
-  .array(z.string().min(1).max(32))
+  .array(z.string().min(1).max(MAX_PLATE_INPUT_LENGTH))
   .min(1)
   .max(MAX_PLATES_PER_CHECK)
-  .transform(uniquePlateCandidates)
-  .pipe(z.array(z.string()).min(1).max(MAX_PLATES_PER_CHECK));
+  .refine((plates) => plates.some((plate) => plate.trim()), "Enter at least one plate.");
 
 async function* candidates(plates: string[]): AsyncGenerator<string> {
   yield* plates;
 }
 
-const SearchRequestSchema = z.object({
-  requestId: z.number().int().nonnegative(),
-  lastEventId: lastEventIdSchema,
-});
-
 export const plateCheckerRouter = createTRPCRouter({
   search: publicProcedure
     .input(
       z.discriminatedUnion("mode", [
-        SearchRequestSchema.extend({ mode: z.literal("manual"), plates: PlatesSchema }),
-        SearchRequestSchema.extend({
-          mode: z.literal("generate"),
-          quick: z.boolean().optional(),
-          prompt: z.string().trim().min(3).max(1000),
-        }),
+        subscriptionInput.extend({ mode: z.literal("manual"), plates: PlatesSchema }),
+        subscriptionInput.extend({ mode: z.literal("generate"), ...generationInput.shape }),
       ]),
     )
     .subscription(async function* ({ input, signal }) {
@@ -44,11 +34,11 @@ export const plateCheckerRouter = createTRPCRouter({
     input,
     signal,
   }) {
-    let eventId = 0;
     let totalChecked = 0;
     for await (const result of checkPlateCandidates(candidates(input.plates), { signal })) {
       if (result.status === "CHECKING") continue;
-      yield tracked(String(eventId++), { ...result, totalChecked: ++totalChecked });
+      const eventId = String(totalChecked++);
+      yield tracked(eventId, { ...result, totalChecked });
     }
   }),
 });
